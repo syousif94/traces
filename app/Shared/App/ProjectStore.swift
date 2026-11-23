@@ -83,6 +83,7 @@ final class ProjectStore {
             if let d = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) { try? d.write(to: pkg) }
         }
         reload()
+        Thumbnails.generate(for: dest)
         return dest
     }
 
@@ -96,6 +97,7 @@ final class ProjectStore {
         all.insert(b, at: 0)
         UserDefaults.standard.set(Array(all.prefix(20)), forKey: bookmarksKey)
         reload()
+        Thumbnails.generate(for: url)
     }
 
     func forget(_ item: Item) {

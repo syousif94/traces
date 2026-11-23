@@ -171,6 +171,8 @@ final class DocumentModel {
     func close() {
         watcher?.stop()
         compileTask?.cancel()
+        thumbnailTask?.cancel()
+        if thumbnailPending { saveThumbnail() }
         flushTouchCommit()
         if securityScoped { url.stopAccessingSecurityScopedResource() }
     }
@@ -270,15 +272,24 @@ final class DocumentModel {
     }
 
     private var thumbnailTask: Task<Void, Never>?
+    private var thumbnailPending = false
 
-    /// Redraw the start page's picture of this board a moment after it settles.
+    /// Redraw the start page's picture of this board a moment after it settles (at once when it
+    /// has none yet). A pending redraw is flushed by `close()`.
     private func scheduleThumbnail() {
         thumbnailTask?.cancel()
+        if !Thumbnails.exists(for: url) { saveThumbnail(); return }
+        thumbnailPending = true
         thumbnailTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled, let self else { return }
-            Thumbnails.save(self.circuit, for: self.url)
+            self.saveThumbnail()
         }
+    }
+
+    private func saveThumbnail() {
+        thumbnailPending = false
+        Thumbnails.save(circuit, for: url)
     }
 
     var routedCounts: (routed: Int, unrouted: Int) {

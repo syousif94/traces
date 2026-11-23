@@ -15,7 +15,6 @@ struct StartView: View {
     @State private var showSettings = false
     @State private var error: String?
     @State private var prompt = ""
-    @State private var thumbs = 0
     @State private var forgetting: ProjectStore.Item?
     @FocusState private var promptFocused: Bool
 
@@ -64,8 +63,9 @@ struct StartView: View {
         .alert("Couldn't open", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
         .sheet(isPresented: $showSettings) { SettingsView(doc: nil) }
         .onAppear { store.reload() }
-        .task(id: store.items.map(\.id)) {
-            await Thumbnails.fillMissing(store.items.map(\.url)) { thumbs += 1 }
+        // Draw pictures for boards that have none or changed since (also outside the app).
+        .task(id: store.items.map { "\($0.id)|\($0.modified.timeIntervalSince1970)" }) {
+            await Thumbnails.refresh(store.items.map(\.url))
         }
     }
 
@@ -164,7 +164,7 @@ struct StartView: View {
             }
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(store.items) { p in
-                    Button { open(p.url, p.external, nil) } label: { ProjectCard(item: p, revision: thumbs) }
+                    Button { open(p.url, p.external, nil) } label: { ProjectCard(item: p) }
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button("Open", systemImage: "arrow.up.forward.app") { open(p.url, p.external, nil) }
@@ -197,8 +197,6 @@ struct StartView: View {
 /// A recent board: its 3D picture, name and when it last changed.
 private struct ProjectCard: View {
     let item: ProjectStore.Item
-    /// Changes when new pictures have been drawn.
-    var revision: Int
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -212,7 +210,6 @@ private struct ProjectCard: View {
                 }
             }
             .aspectRatio(4 / 3, contentMode: .fit)
-            .id(revision)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Group {

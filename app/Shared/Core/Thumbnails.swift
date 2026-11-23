@@ -4,8 +4,13 @@ import SceneKit
 import SwiftUI
 
 /// 3D pictures of boards for the start page, rendered offscreen (SceneKit) from the compiled
-/// circuit after each compile that changed it. Kept in Application Support/Thumbnails, keyed by
-/// the project folder's path. Projects never opened here are compiled in the background once.
+/// circuit. Kept in Application Support/Thumbnails, keyed by the project folder's path, and held in
+/// memory by `ThumbnailCache` for the start page.
+///
+/// A picture is drawn: as soon as a board is created or a folder is opened (`generate`, which
+/// compiles in the background and outlives the start page); after compiles in the studio
+/// (`DocumentModel`, flushed when the board is closed); and by `refresh` for any board whose
+/// sources are newer than its picture (changed outside the app) or that has none yet.
 @MainActor
 enum Thumbnails {
     static let dir: URL = {
@@ -27,7 +32,9 @@ enum Thumbnails {
 
     static func exists(for project: URL) -> Bool { FileManager.default.fileExists(atPath: url(for: project).path) }
 
-    static func image(for project: URL) -> Image? {
+    static func image(for project: URL) -> Image? { ThumbnailCache.shared.image(for: project) }
+
+    fileprivate static func loadImage(for project: URL) -> Image? {
         #if os(macOS)
         NSImage(contentsOf: url(for: project)).map { Image(nsImage: $0) }
         #else
@@ -49,6 +56,7 @@ enum Thumbnails {
         guard let png = img.pngData() else { return }
         #endif
         try? png.write(to: url(for: project), options: .atomic)
+        ThumbnailCache.shared.invalidate(project)
     }
 
     /// Board, copper, pads and component bodies in mm, board centre at the origin, +y up the board.
@@ -141,16 +149,88 @@ enum Thumbnails {
         #endif
     }
 
-    /// Compile projects that have no picture yet (one at a time, after the engine is up).
-    static func fillMissing(_ projects: [URL], onEach: @escaping @MainActor () -> Void) async {
+    /// Boards being drawn in the background now, and the source dates already tried for boards
+    /// that compile to nothing (so they aren't recompiled on every visit to the start page).
+    private static var inFlight: Set<String> = []
+    private static var triedEmpty: [String: Date] = [:]
+
+    /// Draw a new or newly opened board's picture now, in the background. Not tied to any view, so
+    /// it finishes even when the board is opened straight away.
+    static func generate(for project: URL) {
+        Task { await refresh([project]) }
+    }
+
+    /// Compile and draw, one at a time once the engine is up, every board with no picture or one
+    /// older than its sources.
+    static func refresh(_ projects: [URL]) async {
         await EngineBridge.shared.waitUntilReady()
-        for u in projects where !exists(for: u) {
-            guard !Task.isCancelled, let project = try? Project.open(path: u.path) else { continue }
-            guard let r = try? await EngineBridge.shared.compile(filesJSON: project.fileMapJson(agentView: false), entry: project.entryPath(), autoroute: true) else { continue }
+        for u in projects {
+            guard !Task.isCancelled else { return }
+            let key = u.standardizedFileURL.path
+            guard !inFlight.contains(key) else { continue }
+            let pic = url(for: u)
+            let newest = await Task.detached { sourcesModified(u) }.value
+            if let picDate = modified(pic), newest.map({ $0 <= picDate }) ?? true { continue }
+            if let newest, let tried = triedEmpty[key], tried >= newest { continue }
+            inFlight.insert(key)
+            defer { inFlight.remove(key) }
+            // Folders opened from elsewhere (Files providers on iOS) need their security scope.
+            let scoped = u.startAccessingSecurityScopedResource()
+            defer { if scoped { u.stopAccessingSecurityScopedResource() } }
+            guard let project = try? Project.open(path: u.path),
+                  let r = try? await EngineBridge.shared.compile(filesJSON: project.fileMapJson(agentView: false), entry: project.entryPath(), autoroute: true)
+            else { continue }
             let data = r.circuitJSON
             let model = await Task.detached { CircuitModel.decode(data) }.value
             save(model, for: u)
-            onEach()
+            if !exists(for: u) || modified(pic).map({ $0 < (newest ?? .distantPast) }) == true { triedEmpty[key] = newest ?? Date() }
         }
+    }
+
+    private nonisolated static func modified(_ u: URL) -> Date? {
+        (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    /// The newest change to a board's own files (hidden files, git and node_modules skipped).
+    nonisolated static func sourcesModified(_ project: URL) -> Date? {
+        guard let e = FileManager.default.enumerator(at: project, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+                                                     options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return nil }
+        var newest: Date?
+        for case let f as URL in e {
+            let v = try? f.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey])
+            if v?.isDirectory == true {
+                if ["node_modules", "dist", "build"].contains(f.lastPathComponent) { e.skipDescendants() }
+                continue
+            }
+            if let d = v?.contentModificationDate, d > (newest ?? .distantPast) { newest = d }
+        }
+        return newest
+    }
+}
+
+/// The start page's pictures, kept in memory so cards don't re-read PNGs on every redraw.
+/// Reading `version` (through `image(for:)`) redraws a card when any picture is redrawn.
+@MainActor @Observable
+final class ThumbnailCache {
+    static let shared = ThumbnailCache()
+    private(set) var version = 0
+    @ObservationIgnored private var images: [String: Image] = [:]
+    @ObservationIgnored private var missing: Set<String> = []
+
+    func image(for project: URL) -> Image? {
+        _ = version
+        let key = project.standardizedFileURL.path
+        if let img = images[key] { return img }
+        if missing.contains(key) { return nil }
+        guard let img = Thumbnails.loadImage(for: project) else { missing.insert(key); return nil }
+        images[key] = img
+        return img
+    }
+
+    func invalidate(_ project: URL) {
+        let key = project.standardizedFileURL.path
+        images[key] = nil
+        missing.remove(key)
+        version += 1
     }
 }
