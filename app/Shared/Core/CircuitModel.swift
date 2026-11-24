@@ -24,6 +24,10 @@ struct CircuitModel: Sendable {
         var schSize: CGSize?
         var symbol: String?
         var height3D: Double
+        /// The package's 3D model (OBJ), when the part has one (library parts from JLCPCB do).
+        var modelURL: URL?
+        /// Pins in pin-number order with what each connects to.
+        var pins: [Pin] = []
         var displayPart: String {
             if let mpn, !mpn.isEmpty { return mpn }
             var parts: [String] = []
@@ -31,6 +35,14 @@ struct CircuitModel: Sendable {
             if let footprint { parts.append(footprint) }
             return parts.isEmpty ? ftype.replacingOccurrences(of: "simple_", with: "") : parts.joined(separator: " ")
         }
+    }
+
+    struct Pin: Sendable, Identifiable, Hashable {
+        var id: String { "\(number ?? 0)-\(name)" }
+        var name: String
+        var number: Int?
+        /// The net's name, or the other pins it is wired to ("R1.pin1"), or nil when unconnected.
+        var connection: String?
     }
 
     enum PadShape: Sendable {
@@ -88,6 +100,7 @@ struct CircuitModel: Sendable {
     var schTexts: [SchText] = []
     var portPositions: [String: CGPoint] = [:]
     var elementCount = 0
+    var sourceTraceCount = 0
     var unknownTypes: Set<String> = []
 
     var isEmpty: Bool { components.isEmpty && pads.isEmpty }
@@ -152,6 +165,7 @@ struct CircuitModel: Sendable {
 
         var byType: [String: [[String: Any]]] = [:]
         for e in arr { byType[str(e["type"]) ?? "", default: []].append(e) }
+        sourceTraceCount = byType["source_trace"]?.count ?? 0
 
         let sources = Dictionary((byType["source_component"] ?? []).compactMap { e in str(e["source_component_id"]).map { ($0, e) } }, uniquingKeysWith: { a, _ in a })
         let groups = Dictionary((byType["pcb_group"] ?? []).compactMap { e in str(e["pcb_group_id"]).map { ($0, e) } }, uniquingKeysWith: { a, _ in a })
@@ -163,6 +177,33 @@ struct CircuitModel: Sendable {
             boardSize = CGSize(width: num(b["width"]) ?? 50, height: num(b["height"]) ?? 40)
             boardThickness = num(b["thickness"]) ?? 1.6
             if let outline = b["outline"] as? [[String: Any]] { boardOutline = outline.map { xy($0) } }
+        }
+
+        // Pins: what each connects to, by connectivity key (shared with the net it's on).
+        var netByKey: [String: String] = [:]
+        for n in byType["source_net"] ?? [] {
+            if let k = str(n["subcircuit_connectivity_map_key"]), let name = str(n["name"]) { netByKey[k] = name }
+        }
+        let ports = byType["source_port"] ?? []
+        var portsByKey: [String: [String]] = [:]
+        func portRef(_ p: [String: Any]) -> String {
+            let owner = str(p["source_component_id"]).flatMap { str(sources[$0]?["name"]) } ?? "?"
+            return "\(owner).\(str(p["name"]) ?? "?")"
+        }
+        for p in ports { if let k = str(p["subcircuit_connectivity_map_key"]) { portsByKey[k, default: []].append(portRef(p)) } }
+        var pinsBySource: [String: [Pin]] = [:]
+        for p in ports {
+            guard let sid = str(p["source_component_id"]) else { continue }
+            var conn: String?
+            if let k = str(p["subcircuit_connectivity_map_key"]) {
+                if let net = netByKey[k] { conn = net }
+                else {
+                    let me = portRef(p)
+                    let others = (portsByKey[k] ?? []).filter { $0 != me }
+                    if !others.isEmpty { conn = others.prefix(3).joined(separator: ", ") + (others.count > 3 ? "…" : "") }
+                }
+            }
+            pinsBySource[sid, default: []].append(Pin(name: str(p["name"]) ?? "?", number: (p["pin_number"] as? NSNumber)?.intValue, connection: conn))
         }
 
         for p in byType["pcb_component"] ?? [] {
@@ -188,7 +229,9 @@ struct CircuitModel: Sendable {
                 center: pt(p["center"]) ?? .zero, size: size, rotation: num(p["rotation"]) ?? 0, layer: layer(p["layer"]),
                 groupCenter: gc, schCenter: pt(sch?["center"]),
                 schSize: (sch?["size"] as? [String: Any]).map { CGSize(width: num($0["width"]) ?? 1, height: num($0["height"]) ?? 1) },
-                symbol: str(sch?["symbol_name"]), height3D: h3))
+                symbol: str(sch?["symbol_name"]), height3D: h3,
+                modelURL: str(cad?["model_obj_url"]).flatMap { URL(string: $0) },
+                pins: (pinsBySource[sid] ?? []).sorted { ($0.number ?? .max, $0.name) < ($1.number ?? .max, $1.name) }))
         }
         components.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 

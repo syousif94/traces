@@ -13,6 +13,7 @@ struct DrawerPanel: View {
     var hide: () -> Void
     var hideSymbol = "sidebar.right"
     var addPart: () -> Void
+    var ask: () -> Void = {}
     var openSettings: () -> Void
     @State private var filter = ""
 
@@ -21,7 +22,7 @@ struct DrawerPanel: View {
             VStack(alignment: .leading, spacing: 12) {
                 header
                 Picker("Section", selection: $tab) {
-                    ForEach(DrawerTab.allCases, id: \.self) { Text($0.rawValue) }
+                    ForEach(tabs, id: \.self) { Text($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -40,6 +41,40 @@ struct DrawerPanel: View {
                 .padding(12)
             }
             .scrollBounceBehavior(.basedOnSize)
+            // Room under the last part for the add button.
+            .contentMargins(.bottom, tab == .parts && !doc.circuit.components.isEmpty ? 72 : 0, for: .scrollContent)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if tab == .parts && !doc.circuit.components.isEmpty {
+                Button(action: addPart) {
+                    Image(systemName: "plus").font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 52, height: 52)
+                        .background(palette.accent, in: .circle)
+                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .padding(14)
+                .accessibilityLabel("Add a part")
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .onChange(of: doc.viewMode, initial: true) { _, mode in
+            // Layers belong to the PCB and files to the code view: open them there, leave them elsewhere.
+            if mode == .code { tab = .files }
+            else if !tabs.contains(tab) { tab = .parts }
+        }
+    }
+
+    /// Parts and history always; layers on the PCB, files in the code view.
+    private var tabs: [DrawerTab] {
+        DrawerTab.allCases.filter {
+            switch $0 {
+            case .layers: doc.viewMode == .pcb
+            case .files: doc.viewMode == .code
+            default: true
+            }
         }
     }
 
@@ -110,21 +145,12 @@ struct DrawerPanel: View {
 
     @ViewBuilder private var parts: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button(action: addPart) {
-                Label("Add a part", systemImage: "plus")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity).frame(height: 40)
-                    .background(palette.accent.opacity(0.12), in: .capsule)
-                    .foregroundStyle(palette.accent)
-                    .contentShape(.capsule)
-            }
-            .buttonStyle(.plain)
             if doc.circuit.components.count > 8 {
                 TextField("Filter", text: $filter)
                     .textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 36)
                     .background(.primary.opacity(0.06), in: .capsule)
             }
-            ComponentsList(doc: doc, filter: filter)
+            ComponentsList(doc: doc, filter: filter, addPart: addPart, ask: ask)
             VariablesCard(doc: doc)
         }
     }

@@ -105,7 +105,11 @@ final class DocumentModel {
     var drcWarnings: Int { violations.count - drcErrors }
 
     // Canvas state
-    var viewMode: ViewMode = .pcb
+    /// Remembered per board; a board opens on the schematic the first time.
+    var viewMode: ViewMode = .schematic {
+        didSet { if viewMode != .code { UserDefaults.standard.set(viewMode.rawValue, forKey: viewModeKey) } }
+    }
+    private var viewModeKey: String { "viewMode." + Thumbnails.key(for: url) }
     var tool: CanvasTool = .select
     var selection: String?
     var layerVisible: [PCBLayer: Bool] = Dictionary(uniqueKeysWithValues: PCBLayer.allCases.map { ($0, true) })
@@ -131,6 +135,8 @@ final class DocumentModel {
 
     // Misc
     var variables: [DesignVariable] = []
+    /// `part-notes.json`: what each part is for, its datasheet and pins (the agent's view while it has a change).
+    var partNotes: [String: PartNote] = [:]
     var banner: Banner?
     var showAgentPanel = true
     var showDRC = false
@@ -160,6 +166,9 @@ final class DocumentModel {
         openTabs = [openFile]
         refreshGit()
         loadVariables()
+        if let raw = UserDefaults.standard.string(forKey: viewModeKey), let m = ViewMode(rawValue: raw) { viewMode = m }
+        loadCachedCircuit()
+        Thumbnails.openProjects.insert(url.standardizedFileURL.path)
         watcher = FolderWatcher(url: url) { [weak self] in Task { @MainActor in self?.externalChange() } }
         Task {
             await EngineBridge.shared.waitUntilReady()
@@ -168,8 +177,21 @@ final class DocumentModel {
         }
     }
 
+    /// Draw the last compiled circuit straight away, while the engine starts and compiles.
+    private func loadCachedCircuit() {
+        let u = Thumbnails.circuitURL(for: url)
+        Task { [weak self] in
+            guard let data = await Task.detached(operation: { try? Data(contentsOf: u) }).value else { return }
+            let model = await Task.detached { CircuitModel.decode(data) }.value
+            guard let self, self.circuit.isEmpty, !model.isEmpty else { return }
+            self.circuit = model
+            self.circuitJSON = data
+        }
+    }
+
     func close() {
         watcher?.stop()
+        Thumbnails.openProjects.remove(url.standardizedFileURL.path)
         compileTask?.cancel()
         thumbnailTask?.cancel()
         if thumbnailPending { saveThumbnail() }
@@ -184,6 +206,37 @@ final class DocumentModel {
     func refreshFiles() {
         files = project.listFiles()
         uncommitted = Set(project.uncommittedPaths())
+        let notes = PartNotes.decode(text(of: PartNotes.path))
+        if notes != partNotes { partNotes = notes }
+    }
+
+    // MARK: Part notes
+
+    func note(for name: String) -> PartNote? { partNotes[name] }
+
+    /// Change a part's notes and commit them on main.
+    func updateNote(_ name: String, _ change: (inout PartNote) -> Void) {
+        guard !showsAgentView else { show("Accept or discard the agent's change first.", isError: true); return }
+        var all = PartNotes.decode(text(of: PartNotes.path, agentView: false))
+        var n = all[name] ?? PartNote()
+        change(&n)
+        guard n != all[name] ?? PartNote() else { return }
+        all[name] = n
+        lastOwnWrite = Date()
+        do {
+            try project.writeFile(path: PartNotes.path, content: PartNotes.encode(all))
+            flushTouchCommit()
+            _ = try project.commitAll(message: "Notes for \(name)")
+        } catch { show(error) }
+        refreshFiles()
+        refreshGit()
+    }
+
+    /// Ask the agent to write the part's purpose, datasheet and pin notes.
+    func describeWithAgent(_ name: String) {
+        guard let c = circuit.component(named: name) else { return }
+        showAgentPanel = true
+        agent.send(PartNotes.agentPrompt(for: c))
     }
 
     func open(_ path: String, line: Int? = nil) {
@@ -290,12 +343,12 @@ final class DocumentModel {
     private func saveThumbnail() {
         thumbnailPending = false
         Thumbnails.save(circuit, for: url)
+        if !showsAgentView { Thumbnails.saveCircuit(circuitJSON, for: url) }
     }
 
     var routedCounts: (routed: Int, unrouted: Int) {
         let unrouted = circuit.ratsnest.count
-        let total = (try? JSONSerialization.jsonObject(with: circuitJSON) as? [[String: Any]])?.filter { $0["type"] as? String == "source_trace" }.count ?? 0
-        return (max(0, total - unrouted), unrouted)
+        return (max(0, circuit.sourceTraceCount - unrouted), unrouted)
     }
 
     // MARK: DRC

@@ -22,6 +22,10 @@ How you work
 Project conventions
 - index.tsx (or package.json "main") is the entry; modules export components used there.
 - manual-edits.json holds touch placements, keyed by selector (".U3"), relative to the part's group.
+- part-notes.json holds notes the user reads in the parts list, keyed by designator:
+  {"U1": {"purpose": "...", "datasheet": "https://...", "pins": {"EN": "..."}}}. Pin keys are the
+  part's pin names. When you add a part, add its entry (purpose, datasheet if you know it, a line per
+  meaningful pin); when you rename or remove one, update its entry. Keep the file valid JSON.
 - vars.ts, when present, exports numeric design variables (boardW, traceW...) the user edits in the
   app; reuse them rather than repeating numbers.
 - Imports resolve relative to the project folder; only bundled tscircuit packages are available

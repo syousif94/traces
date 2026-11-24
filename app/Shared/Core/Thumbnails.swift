@@ -20,14 +20,30 @@ enum Thumbnails {
         return d
     }()
 
-    static func url(for project: URL) -> URL {
-        // Boards in the app's Documents are keyed by their path inside it: the container's own
-        // path changes when the app is reinstalled or updated.
+    /// A board's stable name: boards in the app's Documents are keyed by their path inside it (the
+    /// container's own path changes when the app is reinstalled or updated).
+    nonisolated static func key(for project: URL) -> String {
         var key = project.standardizedFileURL.path
         if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.standardizedFileURL.path,
            key.hasPrefix(docs + "/") { key = "docs:" + key.dropFirst(docs.count + 1) }
         let h = SHA256.hash(data: Data(key.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
-        return dir.appendingPathComponent("\(project.lastPathComponent)-\(h).png")
+        return "\(project.lastPathComponent)-\(h)"
+    }
+
+    static func url(for project: URL) -> URL {
+        dir.appendingPathComponent(key(for: project) + ".png")
+    }
+
+    /// The board's last compiled circuit, so the studio can draw it the moment the board opens
+    /// (the compile then replaces it).
+    static func circuitURL(for project: URL) -> URL {
+        dir.appendingPathComponent(key(for: project) + ".json")
+    }
+
+    static func saveCircuit(_ data: Data, for project: URL) {
+        guard !data.isEmpty else { return }
+        let u = circuitURL(for: project)
+        Task.detached(priority: .utility) { try? data.write(to: u, options: .atomic) }
     }
 
     static func exists(for project: URL) -> Bool { FileManager.default.fileExists(atPath: url(for: project).path) }
@@ -42,8 +58,28 @@ enum Thumbnails {
         #endif
     }
 
+    /// Boards open in the studio: it draws their pictures after its own compiles, so `refresh`
+    /// leaves them alone instead of queueing a second compile in front of the studio's.
+    static var openProjects: Set<String> = []
+    private static var saveGeneration: [String: Int] = [:]
+
+    /// Builds and renders the picture off the main thread; a newer save for the same board wins.
     static func save(_ model: CircuitModel, for project: URL) {
         guard !model.isEmpty, model.boardSize.width > 0 else { return }
+        let key = project.standardizedFileURL.path
+        let gen = (saveGeneration[key] ?? 0) + 1
+        saveGeneration[key] = gen
+        let dest = url(for: project)
+        Task {
+            let png = await Task.detached(priority: .utility) { render(model) }.value
+            guard let png, saveGeneration[key] == gen else { return }
+            await Task.detached(priority: .utility) { try? png.write(to: dest, options: .atomic) }.value
+            guard saveGeneration[key] == gen else { return }
+            ThumbnailCache.shared.invalidate(project)
+        }
+    }
+
+    private nonisolated static func render(_ model: CircuitModel) -> Data? {
         let (scene, camera) = scene(for: model)
         let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
         renderer.scene = scene
@@ -51,16 +87,15 @@ enum Thumbnails {
         renderer.autoenablesDefaultLighting = false
         let img = renderer.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X)
         #if os(macOS)
-        guard let tiff = img.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+        guard let tiff = img.tiffRepresentation else { return nil }
+        return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
         #else
-        guard let png = img.pngData() else { return }
+        return img.pngData()
         #endif
-        try? png.write(to: url(for: project), options: .atomic)
-        ThumbnailCache.shared.invalidate(project)
     }
 
     /// Board, copper, pads and component bodies in mm, board centre at the origin, +y up the board.
-    static func scene(for m: CircuitModel) -> (SCNScene, SCNNode) {
+    nonisolated static func scene(for m: CircuitModel) -> (SCNScene, SCNNode) {
         let scene = SCNScene()
         scene.background.contents = PlatformColor.clear
         let root = SCNNode()
@@ -141,7 +176,7 @@ enum Thumbnails {
         return (scene, camera)
     }
 
-    private static func vec(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> SCNVector3 {
+    private nonisolated static func vec(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> SCNVector3 {
         #if os(macOS)
         SCNVector3(x, y, z)
         #else
@@ -167,7 +202,7 @@ enum Thumbnails {
         for u in projects {
             guard !Task.isCancelled else { return }
             let key = u.standardizedFileURL.path
-            guard !inFlight.contains(key) else { continue }
+            guard !inFlight.contains(key), !openProjects.contains(key) else { continue }
             let pic = url(for: u)
             let newest = await Task.detached { sourcesModified(u) }.value
             if let picDate = modified(pic), newest.map({ $0 <= picDate }) ?? true { continue }
@@ -183,6 +218,7 @@ enum Thumbnails {
             let data = r.circuitJSON
             let model = await Task.detached { CircuitModel.decode(data) }.value
             save(model, for: u)
+            if !model.isEmpty { saveCircuit(data, for: u) }
             if !exists(for: u) || modified(pic).map({ $0 < (newest ?? .distantPast) }) == true { triedEmpty[key] = newest ?? Date() }
         }
     }

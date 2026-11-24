@@ -40,11 +40,29 @@ struct AgentPanel: View {
     private var header: some View {
         HStack(spacing: 8) {
             Text("Agent").font(.headline)
+            if session.total.promptTokens > 0 { threadCost }
             Spacer()
             Menu {
                 Picker("Model", selection: Binding(get: { session.provider }, set: { session.setProvider($0) })) {
                     Text("Claude (Anthropic API)").tag("anthropic")
-                    Text("OpenAI-compatible (LM Studio)").tag("openai")
+                    Text("OpenRouter").tag("openrouter")
+                }
+                if session.provider == "anthropic" {
+                    Section("Claude model") {
+                        ForEach(Price.claudeModels, id: \.id) { m in
+                            Button { AppSettings.shared.anthropicModel = m.id } label: {
+                                if AppSettings.shared.anthropicModel == m.id { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
+                                if let p = Price.claude(m.id) { Text(p.label) }
+                            }
+                        }
+                    }
+                } else {
+                    let settings = AppSettings.shared
+                    let recent = settings.recentOpenRouterModels
+                    let suggested = OpenRouter.suggested(settings.openRouterModels).filter { !recent.contains($0) }
+                    if !recent.isEmpty { Section("Recent") { ForEach(recent, id: \.self) { openRouterButton($0) } } }
+                    if !suggested.isEmpty { Section("Suggested") { ForEach(suggested, id: \.self) { openRouterButton($0) } } }
+                    if let openSettings { Button("All models…", systemImage: "list.bullet", action: openSettings) }
                 }
                 Button("New thread", systemImage: "square.and.pencil") { session.newThread() }
             } label: {
@@ -53,6 +71,7 @@ struct AgentPanel: View {
                     .background(.primary.opacity(0.07), in: .capsule)
             }
             .menuStyle(.button).buttonStyle(.plain).fixedSize()
+            .task { await AppSettings.shared.loadOpenRouterModels() }
             if let openSettings {
                 Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.buttonStyle(.plain).accessibilityLabel("Settings")
             }
@@ -63,8 +82,36 @@ struct AgentPanel: View {
         .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
     }
 
-    private var hasKey: Bool {
-        session.provider == "openai" || !AppSettings.shared.anthropicKey.isEmpty
+    /// The running cost of this thread; tap for the token breakdown.
+    private var threadCost: some View {
+        let t = session.total
+        return Menu {
+            Text("This thread: \(t.cost.map(Usage.dollars) ?? "no price (local model)")")
+            Text("\(Usage.tokens(t.input)) input · \(Usage.tokens(t.output)) output")
+            Text("\(Usage.tokens(t.cacheRead)) cache read · \(Usage.tokens(t.cacheWrite)) cache write")
+        } label: {
+            Text(t.cost.map(Usage.dollars) ?? "\(Usage.tokens(t.promptTokens + t.output)) tok")
+                .font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
+                .padding(.horizontal, 10).frame(height: 28)
+                .background(.primary.opacity(0.07), in: .capsule)
+        }
+        .menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .accessibilityLabel("Thread cost")
+    }
+
+    /// What one model call cost: "$0.012 · 18.2k in · 640 out".
+    private func usageLine(_ u: Usage) -> some View {
+        Text(u.label).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
+    }
+
+    private var hasKey: Bool { AppSettings.shared.hasKey(session.provider) }
+
+    private func openRouterButton(_ id: String) -> some View {
+        let settings = AppSettings.shared
+        return Button { settings.openRouterModel = id } label: {
+            if settings.openRouterModel == id { Label(settings.openRouterName(id), systemImage: "checkmark") } else { Text(settings.openRouterName(id)) }
+            if let p = settings.openRouterInfo(id)?.price { Text(p.label) }
+        }
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -73,7 +120,7 @@ struct AgentPanel: View {
                 Image(systemName: "key.horizontal.fill").font(.system(size: 30)).foregroundStyle(palette.accent)
                     .frame(width: 68, height: 68).background(palette.accent.opacity(0.14), in: .circle)
                 Text("Design by describing it").font(.title3.weight(.bold))
-                Text("The agent edits this board's tscircuit code with the same tools you use, on a branch you review. It runs on Claude with your Anthropic API key, or on a local OpenAI-compatible model.")
+                Text("The agent edits this board's tscircuit code with the same tools you use, on a branch you review. It runs on Claude with your Anthropic API key, or on any tool-calling model through OpenRouter.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let openSettings {
                     Button(action: openSettings) {
@@ -106,13 +153,17 @@ struct AgentPanel: View {
             HStack { Spacer(minLength: 40); Text(i.text).padding(.horizontal, 16).padding(.vertical, 12)
                 .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous)).foregroundStyle(.white) }
         case .text:
-            Text(.init(i.text)).foregroundStyle(Theme.text).textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(.init(i.text)).foregroundStyle(Theme.text).textSelection(.enabled)
+                if let u = i.usage { usageLine(u) }
+            }
         case .error:
             Label(i.text, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warning).font(.callout)
         case .tool:
             HStack {
                 Text("\(i.name)\(i.args.isEmpty ? "" : " " + i.args)").lineLimit(1)
                 Spacer()
+                if let u = i.usage { usageLine(u) }
                 if i.running { ProgressView().controlSize(.mini) } else {
                     Text(i.chip).foregroundStyle(chipColor(i))
                 }
@@ -138,6 +189,14 @@ struct AgentPanel: View {
                         .font(Theme.mono(14)).padding(.horizontal, 12).frame(minHeight: 40)
                         .background(Color.primary.opacity(0.06), in: .capsule)
                     }
+                }
+                // The model calls behind this run of tool calls.
+                let used = g.compactMap(\.usage)
+                if !used.isEmpty {
+                    usageLine(used.dropFirst().reduce(used[0]) { a, b in
+                        Usage(input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead,
+                              cacheWrite: a.cacheWrite + b.cacheWrite, cost: a.cost.map { $0 + (b.cost ?? 0) } ?? b.cost)
+                    })
                 }
             } else {
                 ForEach(g) { item($0) }

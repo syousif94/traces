@@ -46,12 +46,18 @@ struct Board3DView: View {
         let s: Float = 0.01  // 1 mm → 1 cm so the default camera frames it
         let th = Float(m.boardThickness) * s
         func mat(_ hex: UInt32, rough: Float = 0.6, metal: Bool = false) -> SimpleMaterial {
+            let key = "\(hex)-\(rough)-\(metal)"
+            if let m = materials[key] { return m }
             var mm = SimpleMaterial()
             mm.color = .init(tint: platformColor(hex))
             mm.roughness = .float(rough)
             mm.metallic = .float(metal ? 0.8 : 0)
+            materials[key] = mm
             return mm
         }
+        // Pads and copper are plain boxes: one shared unit cube, scaled per slab (generating a mesh
+        // for each of hundreds of slabs held up the main thread after every compile).
+        let cube = unitCube
         let board = ModelEntity(mesh: .generateBox(width: Float(m.boardSize.width) * s, height: th, depth: Float(m.boardSize.height) * s, cornerRadius: 0.4 * s),
                                 materials: [mat(0x2B3A33, rough: 0.8)])
         board.position = [Float(m.boardCenter.x) * s, 0, -Float(m.boardCenter.y) * s]
@@ -59,7 +65,8 @@ struct Board3DView: View {
         let top = th / 2
         for p in m.pads {
             guard case .rect(let size, _, _) = p.shape else { continue }
-            let e = ModelEntity(mesh: .generateBox(width: Float(size.width) * s, height: 0.04 * s, depth: Float(size.height) * s), materials: [mat(0xE5C07B, rough: 0.3, metal: true)])
+            let e = ModelEntity(mesh: cube, materials: [mat(0xE5C07B, rough: 0.3, metal: true)])
+            e.scale = [Float(size.width) * s, 0.04 * s, Float(size.height) * s]
             e.position = [Float(p.center.x) * s, p.layer == .top ? top + 0.02 * s : -top - 0.02 * s, -Float(p.center.y) * s]
             root.addChild(e)
         }
@@ -67,8 +74,8 @@ struct Board3DView: View {
             let dx = Float(seg.b.x - seg.a.x), dy = Float(seg.b.y - seg.a.y)
             let len = (dx * dx + dy * dy).squareRoot()
             guard len > 0.001 else { continue }
-            let e = ModelEntity(mesh: .generateBox(width: len * s, height: 0.035 * s, depth: Float(seg.width) * s),
-                                materials: [mat(seg.layer == .top ? 0xD08770 : 0x81A1C1, rough: 0.4, metal: true)])
+            let e = ModelEntity(mesh: cube, materials: [mat(seg.layer == .top ? 0xD08770 : 0x81A1C1, rough: 0.4, metal: true)])
+            e.scale = [len * s, 0.035 * s, Float(seg.width) * s]
             e.position = [Float(seg.a.x + seg.b.x) / 2 * s, seg.layer == .top ? top + 0.018 * s : -top - 0.018 * s, -Float(seg.a.y + seg.b.y) / 2 * s]
             e.orientation = simd_quatf(angle: atan2(dy, dx), axis: [0, 1, 0])
             root.addChild(e)
@@ -85,6 +92,9 @@ struct Board3DView: View {
         }
         return root
     }
+
+    @MainActor private static let unitCube = MeshResource.generateBox(size: 1)
+    @MainActor private static var materials: [String: SimpleMaterial] = [:]
 
     static func platformColor(_ hex: UInt32) -> PlatformColor { PlatformColor(hex: hex) }
 }

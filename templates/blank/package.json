@@ -1,0 +1,7 @@
+{
+  "name": "board",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "index.tsx",
+  "dependencies": { "tscircuit": "0.0.3282" }
+}

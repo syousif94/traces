@@ -1,0 +1,67 @@
+import Foundation
+
+/// OpenRouter's model list (the agent loop itself runs in the Rust core). Only models that can call
+/// tools are kept: the agent needs tools to edit the board.
+enum OpenRouter {
+    static let base = "https://openrouter.ai/api/v1"
+
+    struct Model: Identifiable, Hashable {
+        let id: String
+        let name: String
+        let acceptsImages: Bool
+        let price: Price?
+
+        /// "Claude Sonnet 5.5" rather than "Anthropic: Claude Sonnet 5.5".
+        var shortName: String { name.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? name }
+    }
+
+    private struct Listed: Decodable {
+        let id: String
+        let name: String
+        let supported_parameters: [String]?
+        let architecture: Architecture?
+        let pricing: Pricing?
+        struct Architecture: Decodable { let input_modalities: [String]? }
+        /// Dollars per token, as decimal strings.
+        struct Pricing: Decodable {
+            let prompt: String?
+            let completion: String?
+            let input_cache_read: String?
+            let input_cache_write: String?
+        }
+
+        /// Per million tokens. Negative prices mean "varies" (OpenRouter's auto router): unknown.
+        var price: Price? {
+            func m(_ s: String?) -> Double? { s.flatMap(Double.init).map { $0 * 1_000_000 } }
+            guard let i = m(pricing?.prompt), let o = m(pricing?.completion), i >= 0, o >= 0 else { return nil }
+            return Price(input: i, output: o, cacheRead: m(pricing?.input_cache_read) ?? i, cacheWrite: m(pricing?.input_cache_write) ?? i)
+        }
+    }
+
+    struct APIError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Every model OpenRouter lists that can call tools, by name.
+    static func toolModels() async throws -> [Model] {
+        struct List: Decodable { let data: [Listed] }
+        let (data, resp) = try await URLSession.shared.data(from: URL(string: "\(base)/models")!)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw APIError(message: "OpenRouter \(http.statusCode): \(String(data: data, encoding: .utf8) ?? "")")
+        }
+        return try JSONDecoder().decode(List.self, from: data).data
+            .filter { $0.supported_parameters?.contains("tools") ?? false }
+            .map { Model(id: $0.id, name: $0.name, acceptsImages: $0.architecture?.input_modalities?.contains("image") ?? false, price: $0.price) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// The newest of a few well-known tool models, for the quick menu.
+    static func suggested(_ models: [Model]) -> [String] {
+        var out: [String] = []
+        for prefix in ["anthropic/claude-sonnet", "anthropic/claude-opus", "openai/gpt-5", "google/gemini-3"] {
+            if let m = models.map(\.id).filter({ $0.hasPrefix(prefix) && !$0.contains(":") }).sorted(by: >).first, !out.contains(m) { out.append(m) }
+        }
+        return out
+    }
+}

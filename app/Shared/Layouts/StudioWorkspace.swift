@@ -3,8 +3,8 @@ import SwiftUI
 /// The board studio, laid out like Nurby's part studio on every device: the live view full-bleed,
 /// one bar floating at the bottom (back, the Schematic / PCB / 3D / Code switcher, the view's
 /// tools, PCB layers, DRC and the panels button; drag it up or down to resize or hide the
-/// panels), and one sidebar on the right: the drawer (parts, layers, files, history, or the parts
-/// library) above the agent. Drag the gap between them to share the height; drag the gap or the
+/// panels), and one sidebar on the right: the drawer (parts, layers, files, history) above the agent; the
+/// parts library opens as a sheet. Drag the gap between them to share the height; drag the gap or the
 /// sidebar's left edge sideways to put it away, and pull it back from the right edge. When the
 /// window is taller than wide the two panels sit side by side along the bottom instead (drag their
 /// top edge to resize or put them away); on a narrow screen they page sideways, with a Selected
@@ -65,7 +65,13 @@ struct StudioWorkspace: View {
     private var docked: Bool { layoutSize.height > layoutSize.width }
     private var typingDocked: Bool { docked && keyboardUp }
     private var dockPaged: Bool { screen.width - margin * 2 < dockPanelMin * 2 + gap }
-    private var dockPanelWidth: CGFloat { max(min(screen.width - (gap + 24) * 2, dockPanelMax), 200) }
+    /// The whole width, including a side safe area (the Duo's outer screen keeps its camera down the
+    /// right edge, but the bottom of that strip is free for the bar and the panels).
+    private var fullWidth: CGFloat { screen.width + insets.leading + insets.trailing }
+    /// Paged panels take 80% of the width, so the ones beside peek in equally on both sides.
+    private var dockPanelWidth: CGFloat { max(min((fullWidth * 0.8).rounded(), dockPanelMax), 200) }
+    /// On a narrow docked screen the button that brings the panels back sits beside the bar.
+    private var buttonBesideBar: Bool { docked && narrow }
     private var dockHeight: CGFloat { (screen.height * dockShare).rounded() }
     private var dockOff: CGFloat { dockHeight + margin * 2 + insets.bottom + 16 }
     private var dockOffset: CGFloat { min(max((showSidebar ? 0 : dockOff) + dockDrag, 0), dockOff) }
@@ -105,12 +111,25 @@ struct StudioWorkspace: View {
         }
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
         #if os(iOS)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        // Up only when an on-screen keyboard really covers the screen: with a hardware keyboard
+        // iPadOS still "shows" one (the shortcuts bar or nothing at all), and the bar must stay.
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardChanged($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .statusBarHidden(true)
         #endif
         .workspaceChrome(doc)
         .sheet(isPresented: $showSettings) { SettingsView(doc: doc) }
+        // The parts picker is its own sheet, over the board and panels.
+        .sheet(isPresented: $library) {
+            PartsLibraryPanel(doc: doc, close: closeLibrary, openSettings: { library = false; showSettings = true })
+                .studioSheet(palette)
+                #if os(macOS)
+                .frame(minWidth: 560, idealWidth: 620, minHeight: 620, idealHeight: 720)
+                #else
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                #endif
+        }
         #if os(macOS)
         .onAppear { MCPServer.shared.document = doc }
         #endif
@@ -151,40 +170,36 @@ struct StudioWorkspace: View {
 
     // MARK: Bar
 
-    @Namespace private var barSpace
-    /// The width the bar's tools want (reported by the bar).
-    @State private var barContent: CGFloat = 0
-    /// The room for the bar: the screen less the sidebar and the margins.
-    private var barRoom: CGFloat { screen.width - (docked ? 0 : sideCover) - margin * 2 }
-    /// Not enough room for the bar's tools and the panels button side by side.
-    private var barTight: Bool { barContent > 0 && barContent + 8 + 56 > barRoom }
-
+    /// Brings the panels back once they're put away (while they show, their own header hides them).
     private var panelsButton: some View {
-        PanelsButton(shown: !sidebarAway,
+        PanelsButton(shown: false,
                      symbol: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right",
                      blocked: barAxis == .vertical,
-                     action: { sidebarAway ? reveal() : hide() })
-            .matchedGeometryEffect(id: "panels", in: barSpace)
+                     action: reveal)
     }
 
-    /// The bar, centred in the part of the screen the panels leave open, above the dock. The panels
-    /// button sits to its right, or above its right end when the bar's tools need the room.
+    /// The bar, centred in the part of the screen the panels leave open, above the dock. While the
+    /// panels are away, the button that brings them back sits above the bar's right end.
     private var bar: some View {
         HStack(spacing: 0) {
             VStack(alignment: .trailing, spacing: 10) {
                 Spacer()
-                if barTight { panelsButton }
+                if sidebarAway && !buttonBesideBar {
+                    panelsButton.transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
                 if doc.tool == .place && doc.viewMode == .pcb { PlacingChip(doc: doc).frame(maxWidth: .infinity) }
-                HStack(spacing: 8) {
+                HStack(spacing: gap) {
                     StudioBar(doc: doc, short: narrow, blocked: barAxis == .vertical,
                               back: onClose, addPart: openLibrary, ask: ask,
-                              contentWidth: { barContent = $0 }, scrubbing: { barScrubbing = $0 })
+                              scrubbing: { barScrubbing = $0 })
                         .fixedSize(horizontal: false, vertical: true)
-                    if !barTight { panelsButton }
+                    if sidebarAway && buttonBesideBar {
+                        panelsButton.transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
                 }
             }
             .simultaneousGesture(barDrag)
-            .animation(.snappy(duration: 0.3), value: barTight)
+            .animation(.snappy(duration: 0.3), value: sidebarAway)
             .padding(.horizontal, margin)
             .padding(.bottom, 14 + dockVisible)
             // While typing to the agent the keyboard takes the room the bar had.
@@ -194,6 +209,8 @@ struct StudioWorkspace: View {
             .frame(maxWidth: .infinity)
             if !docked { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
         }
+        // Docked (portrait), the side insets are only a camera strip up top: use the bottom of it.
+        .ignoresSafeArea(.container, edges: docked ? .horizontal : [])
     }
 
     /// Up or down on the bar does what the panels' top edge does: resize them, or drag them away
@@ -220,20 +237,12 @@ struct StudioWorkspace: View {
     // MARK: Panels
 
     private var editor: some View {
-        ZStack(alignment: .top) {
-            if library {
-                PartsLibraryPanel(doc: doc, close: closeLibrary, openSettings: { showSettings = true }, autofocus: !docked)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-            } else {
-                DrawerPanel(doc: doc, tab: $drawerTab, hide: hide,
-                            hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right",
-                            addPart: openLibrary, openSettings: { showSettings = true })
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
-        .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
+        DrawerPanel(doc: doc, tab: $drawerTab, hide: hide,
+                    hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right",
+                    addPart: openLibrary, ask: { ask("") }, openSettings: { showSettings = true })
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
+            .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
     }
 
     private var agentPanel: some View {
@@ -287,7 +296,7 @@ struct StudioWorkspace: View {
                     .scrollTargetBehavior(.viewAligned)
                     .scrollPosition(id: $dockPage)
                     .defaultScrollAnchor(.center)
-                    .contentMargins(.horizontal, (screen.width - dockPanelWidth) / 2, for: .scrollContent)
+                    .contentMargins(.horizontal, (fullWidth - dockPanelWidth) / 2, for: .scrollContent)
                     .scrollClipDisabled()
                     .padding(.horizontal, -margin)
                 } else {
@@ -302,6 +311,7 @@ struct StudioWorkspace: View {
             .padding(margin)
             .offset(y: dockOffset)
         }
+        .ignoresSafeArea(.container, edges: .horizontal)
         .overlay(alignment: .bottom) {
             if dockOffset > 0 { dockHandle }   // pull them back up from the bottom edge
         }
@@ -408,17 +418,22 @@ struct StudioWorkspace: View {
 
     // MARK: Actions
 
+    #if os(iOS)
+    private func keyboardChanged(_ n: Notification) {
+        guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+        else { return }
+        let frame = window.convert(end, from: window.screen.coordinateSpace)
+        keyboardUp = frame.intersection(window.bounds).height > 150
+    }
+    #endif
+
     private func hide() { withAnimation(.spring) { showSidebar = false } }
     private func reveal() { withAnimation(.spring) { showSidebar = true } }
 
-    private func openLibrary() {
-        reveal()
-        withAnimation(.spring(duration: 0.3)) { library = true; dockPage = 1 }
-    }
+    private func openLibrary() { library = true }
 
-    private func closeLibrary() {
-        withAnimation(.spring(duration: 0.3)) { library = false }
-    }
+    private func closeLibrary() { library = false }
 
     /// A tool that asks the agent: send it, or (empty) bring the composer up.
     private func ask(_ prompt: String) {

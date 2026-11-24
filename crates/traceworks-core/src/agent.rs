@@ -1,9 +1,9 @@
-//! The agent: a tool-calling loop over the tool registry, with Anthropic and OpenAI-compatible
+//! The agent: a tool-calling loop over the tool registry, with Claude (Anthropic API) and OpenRouter
 //! providers. The harness makes the model verify its work: compile after edits, DRC after placement
 //! or routing changes, at most 40 tool calls per turn.
 //!
 //! The thread is kept in Anthropic Messages form (content blocks, including thinking blocks, passed
-//! back unchanged) and converted for OpenAI-compatible servers. Threads are saved per project in
+//! back unchanged) and converted to Chat Completions for OpenRouter. Threads are saved per project in
 //! `.traceworks/threads/` and committed with the board.
 
 use crate::project::Project;
@@ -21,9 +21,9 @@ const REFERENCE: &str = include_str!("../prompt/tscircuit-reference.md");
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ModelConfig {
-    /// "anthropic" | "openai" (any OpenAI-compatible server: LM Studio, Ollama, vLLM...)
+    /// "anthropic" | "openrouter" (any tool-calling model on OpenRouter; "openai" is read as "openrouter")
     pub provider: String,
-    /// e.g. https://api.anthropic.com or http://my-mac.tailnet:1234
+    /// e.g. https://api.anthropic.com or https://openrouter.ai/api/v1
     pub base_url: String,
     pub model: String,
     pub api_key: String,
@@ -36,6 +36,8 @@ pub struct ModelConfig {
 /// Receives turn progress as JSON events:
 /// `{"type":"text","text"}`, `{"type":"tool_start","id","name","args"}`,
 /// `{"type":"tool_end","id","name","chip","ok"}`, `{"type":"error","message"}`,
+/// `{"type":"usage","provider","model","input","output","cache_read","cache_write","cost"?}` (one per model
+/// call, before that call's text and tool events; `cost` only when the server reports it),
 /// `{"type":"done","summary","stopped"}`.
 #[uniffi::export(with_foreign)]
 pub trait AgentListener: Send + Sync {
@@ -144,10 +146,10 @@ impl Agent {
                 break;
             }
             let reply = match config.provider.as_str() {
-                "openai" => openai_send(&config, &system, &tool_defs, &th.messages),
+                "openrouter" | "openai" => openrouter_send(&config, &system, &tool_defs, &th.messages),
                 _ => anthropic_send(&config, &system, &tool_defs, &th.messages),
             };
-            let (content, stop_reason) = match reply {
+            let (content, stop_reason, usage) = match reply {
                 Ok(r) => r,
                 Err(e) => {
                     emit(json!({"type": "error", "message": e.to_string()}), &mut th.ui);
@@ -155,6 +157,7 @@ impl Agent {
                     return Err(e);
                 }
             };
+            emit(usage, &mut th.ui);
             th.messages.push(json!({"role": "assistant", "content": content.clone()}));
             let mut turn_text = String::new();
             for b in &content {
@@ -300,7 +303,19 @@ fn supports_fallbacks(model: &str) -> bool {
     ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"].contains(&model)
 }
 
-fn anthropic_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value]) -> Result<(Vec<Value>, String)> {
+/// A model call's reply: content blocks, stop reason and a `usage` event.
+type Reply = (Vec<Value>, String, Value);
+
+fn usage_event(provider: &str, model: &str, input: u64, output: u64, cache_read: u64, cache_write: u64, cost: Option<f64>) -> Value {
+    let mut ev = json!({"type": "usage", "provider": provider, "model": model, "input": input, "output": output,
+                        "cache_read": cache_read, "cache_write": cache_write});
+    if let Some(c) = cost {
+        ev["cost"] = json!(c);
+    }
+    ev
+}
+
+fn anthropic_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value]) -> Result<Reply> {
     if cfg.api_key.trim().is_empty() {
         return Err(CoreError::Model("add your Anthropic API key in Settings".into()));
     }
@@ -325,7 +340,12 @@ fn anthropic_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[
     let v = post_json(&format!("{base}/v1/messages"), &headers, &body)?;
     let content = v["content"].as_array().cloned().unwrap_or_default();
     let stop = v["stop_reason"].as_str().unwrap_or("end_turn").to_string();
-    Ok((content, stop))
+    // Priced by the model that answered: a refusal fallback can switch models.
+    let u = &v["usage"];
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let usage = usage_event("anthropic", v["model"].as_str().unwrap_or(&cfg.model), n("input_tokens"), n("output_tokens"),
+                            n("cache_read_input_tokens"), n("cache_creation_input_tokens"), None);
+    Ok((content, stop, usage))
 }
 
 /// Convert the Anthropic-form thread to Chat Completions messages.
@@ -366,21 +386,25 @@ fn to_openai(system: &str, messages: &[Value]) -> Vec<Value> {
     out
 }
 
-fn openai_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value]) -> Result<(Vec<Value>, String)> {
-    let base = cfg.base_url.trim_end_matches('/');
-    if base.is_empty() {
-        return Err(CoreError::Model("set the server URL (for LM Studio: http://<mac>:1234) in Settings".into()));
+const OPENROUTER: &str = "https://openrouter.ai/api/v1";
+
+fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value]) -> Result<Reply> {
+    if cfg.api_key.trim().is_empty() {
+        return Err(CoreError::Model("add your OpenRouter API key in Settings".into()));
     }
+    if cfg.model.trim().is_empty() {
+        return Err(CoreError::Model("choose an OpenRouter model in Settings".into()));
+    }
+    let base = if cfg.base_url.trim().is_empty() { OPENROUTER } else { cfg.base_url.trim_end_matches('/') };
     let url = if base.ends_with("/v1") { format!("{base}/chat/completions") } else { format!("{base}/v1/chat/completions") };
     let tools: Vec<Value> = tools
         .iter()
         .map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}))
         .collect();
-    let body = json!({"model": cfg.model, "messages": to_openai(system, messages), "tools": tools, "max_tokens": 8000});
-    let mut headers = vec![];
-    if !cfg.api_key.trim().is_empty() {
-        headers.push(("authorization", format!("Bearer {}", cfg.api_key.trim())));
-    }
+    let mut body = json!({"model": cfg.model, "messages": to_openai(system, messages), "tools": tools, "max_tokens": 8000});
+    // Makes OpenRouter report what the call cost.
+    body["usage"] = json!({"include": true});
+    let headers = vec![("authorization", format!("Bearer {}", cfg.api_key.trim())), ("x-title", "Traces".to_string())];
     let v = post_json(&url, &headers, &body)?;
     let msg = &v["choices"][0]["message"];
     let mut content = Vec::new();
@@ -397,7 +421,13 @@ fn openai_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Val
         }
     }
     let stop = if content.iter().any(|b| b["type"] == "tool_use") { "tool_use" } else { "end_turn" };
-    Ok((content, stop.to_string()))
+    let u = &v["usage"];
+    let prompt = u["prompt_tokens"].as_u64().unwrap_or(0);
+    let read = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+    let write = u["prompt_tokens_details"]["cache_write_tokens"].as_u64().unwrap_or(0);
+    let usage = usage_event("openrouter", v["model"].as_str().unwrap_or(&cfg.model), prompt.saturating_sub(read + write),
+                            u["completion_tokens"].as_u64().unwrap_or(0), read, write, u["cost"].as_f64());
+    Ok((content, stop.to_string(), usage))
 }
 
 #[cfg(test)]

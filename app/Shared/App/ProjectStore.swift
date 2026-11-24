@@ -34,7 +34,31 @@ final class ProjectStore {
 
     private let bookmarksKey = "externalProjectBookmarks"
 
-    init() { reload() }
+    init() {
+        reload()
+        seedDemo()
+    }
+
+    /// The template new boards start from: an empty board.
+    var blankTemplate: URL? { templates().first { $0.lastPathComponent == "blank" } ?? templates().first }
+    /// The ESP32-S3 demo board, with real parts and notes.
+    var demoTemplate: URL? { templates().first { $0.lastPathComponent == "esp32-s3-devboard" } }
+
+    private let seededKey = "seededDemoBoard"
+
+    /// Put the demo board in the library the first time the app runs.
+    private func seedDemo() {
+        guard !UserDefaults.standard.bool(forKey: seededKey) else { return }
+        UserDefaults.standard.set(true, forKey: seededKey)
+        guard items.isEmpty, let demo = demoTemplate else { return }
+        _ = try? create(from: demo, name: "ESP32-S3 DevKit")
+    }
+
+    /// A fresh copy of the demo board.
+    func createDemo() throws -> URL {
+        guard let demo = demoTemplate else { throw CocoaError(.fileNoSuchFile) }
+        return try create(from: demo, name: "ESP32-S3 DevKit")
+    }
 
     func reload() {
         let fm = FileManager.default

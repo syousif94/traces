@@ -15,6 +15,8 @@ final class AgentSession {
         var chip: String = ""
         var running = false
         var ok = true
+        /// The model call that produced this text (or, with no text, this step's first tool call).
+        var usage: Usage? = nil
     }
 
     private weak var document: DocumentModel?
@@ -25,10 +27,16 @@ final class AgentSession {
     var lastSummary = ""
     var lastRequest = ""
     var provider: String
+    /// Tokens and cost of every model call in this thread so far.
+    private(set) var total = Usage()
+    /// The last model call's usage, until the text or tool call it produced arrives.
+    private var pendingUsage: Usage?
 
     init(document: DocumentModel) {
         self.document = document
-        provider = document.project.settings().provider
+        // Projects from before OpenRouter replaced the local OpenAI-compatible provider say "openai".
+        let saved = document.project.settings().provider
+        provider = saved == "openai" ? "openrouter" : saved
         let a = Agent(project: document.project, config: AppSettings.shared.modelConfig(provider: provider))
         agent = a
         restore(from: a.uiEventsJson())
@@ -41,7 +49,7 @@ final class AgentSession {
         guard let doc = document else { return }
         var s = doc.project.settings()
         s.provider = p
-        s.model = p == "openai" ? AppSettings.shared.openAIModel : AppSettings.shared.anthropicModel
+        s.model = p == "openrouter" ? AppSettings.shared.openRouterModel : AppSettings.shared.anthropicModel
         try? doc.project.saveSettings(settings: s)
     }
 
@@ -55,6 +63,8 @@ final class AgentSession {
     func newThread() {
         agent?.startNewThread()
         items = []
+        total = Usage()
+        pendingUsage = nil
     }
 
     func cancel() { agent?.cancel() }
@@ -88,15 +98,25 @@ final class AgentSession {
     private func handle(_ ev: [String: Any], live: Bool) {
         let type = ev["type"] as? String ?? ""
         switch type {
+        case "usage":
+            let u = Self.usage(ev)
+            total.input += u.input
+            total.output += u.output
+            total.cacheRead += u.cacheRead
+            total.cacheWrite += u.cacheWrite
+            if let c = u.cost { total.cost = (total.cost ?? 0) + c }
+            pendingUsage = u
         case "user":
             items.append(Item(id: UUID().uuidString, kind: .user, text: ev["text"] as? String ?? ""))
         case "text":
             let t = ev["text"] as? String ?? ""
-            items.append(Item(id: UUID().uuidString, kind: .text, text: t))
+            items.append(Item(id: UUID().uuidString, kind: .text, text: t, usage: pendingUsage))
+            pendingUsage = nil
             lastSummary = t
         case "tool_start":
             let id = ev["id"] as? String ?? UUID().uuidString
-            items.append(Item(id: id, kind: .tool, text: "", name: ev["name"] as? String ?? "", args: ev["args"] as? String ?? "", running: live))
+            items.append(Item(id: id, kind: .tool, text: "", name: ev["name"] as? String ?? "", args: ev["args"] as? String ?? "", running: live, usage: pendingUsage))
+            pendingUsage = nil
         case "tool_end":
             let id = ev["id"] as? String ?? ""
             if let i = items.lastIndex(where: { $0.id == id }) {
@@ -116,6 +136,17 @@ final class AgentSession {
         default:
             break
         }
+    }
+
+    /// A `usage` event from the core: the server's own cost when it reports one (OpenRouter),
+    /// else Claude list prices or OpenRouter's listed price for the model.
+    private static func usage(_ ev: [String: Any]) -> Usage {
+        func n(_ k: String) -> Int { (ev[k] as? NSNumber)?.intValue ?? 0 }
+        var u = Usage(input: n("input"), output: n("output"), cacheRead: n("cache_read"), cacheWrite: n("cache_write"))
+        let model = ev["model"] as? String ?? ""
+        let price = AppSettings.shared.openRouterInfo(model)?.price ?? Price.claude(model)
+        u.cost = (ev["cost"] as? NSNumber)?.doubleValue ?? price?.cost(u)
+        return u
     }
 
     private func buildContext(_ doc: DocumentModel) -> String {

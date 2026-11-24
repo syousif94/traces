@@ -50,12 +50,21 @@ final class EngineBridge {
     }
 
     private func call(_ job: [String: Any], waitForReady: Bool = true) async throws -> [String: Any] {
+        try Self.decodeReply(try await callRaw(job, waitForReady: waitForReady))
+    }
+
+    /// The engine's reply as text, so big replies can be parsed off the main thread.
+    private func callRaw(_ job: [String: Any], waitForReady: Bool = true) async throws -> String {
         if waitForReady { await waitUntilReady() }
         let data = try JSONSerialization.data(withJSONObject: job)
         let text = String(decoding: data, as: UTF8.self)
         let out = try await webView.callAsyncJavaScript("return await TraceworksEngine.run(job)", arguments: ["job": text], contentWorld: .page)
-        guard let s = out as? String, let d = s.data(using: .utf8),
-              let obj = try JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+        guard let s = out as? String else { throw EngineError.badReply }
+        return s
+    }
+
+    private nonisolated static func decodeReply(_ s: String) throws -> [String: Any] {
+        guard let obj = try JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any] else {
             throw EngineError.badReply
         }
         if (obj["ok"] as? Bool) != true { throw EngineError.failed((obj["error"] as? String) ?? "engine error") }
@@ -86,14 +95,20 @@ final class EngineBridge {
         try await enqueue {
             let files = (try? JSONSerialization.jsonObject(with: Data(filesJSON.utf8))) ?? [:]
             let id = self.nextJobId()
-            let reply = try await self.call(["id": id, "kind": "compile", "files": files, "entry": entry, "autoroute": autoroute])
-            let r = (reply["result"] as? [String: Any]) ?? [:]
-            let cj = r["circuitJson"] ?? []
-            let cjData = try JSONSerialization.data(withJSONObject: cj)
-            let errors = ((r["errors"] as? [[String: Any]]) ?? []).map(EngineMessage.init)
-            let raw = String(decoding: try JSONSerialization.data(withJSONObject: ["circuitJson": cj, "errors": r["errors"] ?? [], "ms": r["ms"] ?? 0]), as: UTF8.self)
-            return CompileResult(circuitJSON: cjData, errors: errors, ms: (r["ms"] as? Int) ?? 0, raw: raw)
+            let text = try await self.callRaw(["id": id, "kind": "compile", "files": files, "entry": entry, "autoroute": autoroute])
+            // The reply holds the whole circuit (megabytes for a real board): parse it off the main thread.
+            return try await Task.detached(priority: .userInitiated) { try Self.compileResult(text) }.value
         }
+    }
+
+    private nonisolated static func compileResult(_ text: String) throws -> CompileResult {
+        let reply = try decodeReply(text)
+        let r = (reply["result"] as? [String: Any]) ?? [:]
+        let cj = r["circuitJson"] ?? []
+        let cjData = try JSONSerialization.data(withJSONObject: cj)
+        let errors = ((r["errors"] as? [[String: Any]]) ?? []).map(EngineMessage.init)
+        let raw = String(decoding: try JSONSerialization.data(withJSONObject: ["circuitJson": cj, "errors": r["errors"] ?? [], "ms": r["ms"] ?? 0]), as: UTF8.self)
+        return CompileResult(circuitJSON: cjData, errors: errors, ms: (r["ms"] as? Int) ?? 0, raw: raw)
     }
 
     func drc(circuitJSON: Data) async throws -> [Violation] {

@@ -27,7 +27,7 @@ struct RootView: View {
             if let doc {
                 workspace(doc).id(doc.url)
             } else {
-                StartView(store: store) { url, scoped, prompt in openProject(url, scoped: scoped, prompt: prompt) }
+                StartView(store: store) { url, scoped, prompt, new in openProject(url, scoped: scoped, prompt: prompt, new: new) }
             }
         }
         .alert("Couldn't open project", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
@@ -40,8 +40,8 @@ struct RootView: View {
                 openProject(URL(fileURLWithPath: CommandLine.arguments[i + 1]), scoped: false)
             } else if CommandLine.arguments.contains("-openFirst"), let first = store.items.first {
                 openProject(first.url, scoped: false)
-            } else if CommandLine.arguments.contains("-newFromTemplate"), let t = store.templates().first {
-                if let u = try? store.create(from: t, name: "esp32-s3-devboard") { openProject(u, scoped: false) }
+            } else if CommandLine.arguments.contains("-newFromTemplate"), let t = store.demoTemplate {
+                if let u = try? store.create(from: t, name: "esp32-s3-devboard") { openProject(u, scoped: false, new: true) }
             }
         }
     }
@@ -51,9 +51,11 @@ struct RootView: View {
         StudioWorkspace(doc: doc, onClose: close)
     }
 
-    private func openProject(_ url: URL, scoped: Bool, prompt: String? = nil) {
+    private func openProject(_ url: URL, scoped: Bool, prompt: String? = nil, new: Bool = false) {
         do {
             let d = try DocumentModel(url: url, securityScoped: scoped)
+            // New boards start on the schematic.
+            if new { d.viewMode = .schematic }
             doc = d
             if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
         } catch { self.error = error.localizedDescription }

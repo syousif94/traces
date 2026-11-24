@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Add a real part: search JLCPCB (tscircuit's jlcsearch index, footprints from EasyEDA) or
 /// DigiKey (your API key), or drop a generic resistor / capacitor / LED / chip. Choosing one arms
-/// the Place tool; the part's module lands in `imports/` with the first placement.
+/// the Place tool; the part's module lands in `imports/` with the first placement. Shown as a sheet.
 struct PartsLibraryPanel: View {
     @Environment(\.palette) private var palette
 
@@ -27,12 +27,13 @@ struct PartsLibraryPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Button(action: close) { HeaderIcon(symbol: "chevron.left") }
-                        .buttonStyle(.plain).accessibilityLabel("Back")
-                    Text("Add a part").font(.headline)
+                    Text("Add a part").font(.title3.weight(.semibold))
                     Spacer()
                     Toggle("In stock", isOn: $inStock).toggleStyle(.button).font(.caption.weight(.semibold))
                         .buttonStyle(.bordered).controlSize(.small).tint(inStock ? palette.accent : .secondary)
+                    Button(action: close) { HeaderIcon(symbol: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("Close")
+                        .keyboardShortcut(.cancelAction)
                 }
                 Picker("Source", selection: $sourceRaw) {
                     ForEach(PartsCatalog.Source.allCases) { Text($0.rawValue).tag($0.rawValue) }
@@ -56,7 +57,7 @@ struct PartsLibraryPanel: View {
                 .padding(.horizontal, 14).frame(height: 42)
                 .background(.primary.opacity(0.06), in: .capsule)
             }
-            .padding([.horizontal, .top], 12)
+            .padding([.horizontal, .top], 16)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {

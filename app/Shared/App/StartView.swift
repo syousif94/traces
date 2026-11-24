@@ -7,8 +7,9 @@ struct StartView: View {
     @Environment(\.palette) private var palette
 
     @Bindable var store: ProjectStore
-    /// Open a project folder (security-scoped?), optionally sending the agent a first request.
-    var open: (URL, Bool, String?) -> Void
+    /// Open a project folder (security-scoped?), optionally sending the agent a first request;
+    /// the last flag says it's a new board (it opens to the schematic).
+    var open: (URL, Bool, String?, Bool) -> Void
     @State private var importing = false
     @State private var newName = ""
     @State private var naming: URL?
@@ -44,7 +45,7 @@ struct StartView: View {
             case .success(let url):
                 let scoped = url.startAccessingSecurityScopedResource()
                 store.remember(url)
-                open(url, scoped, nil)
+                open(url, scoped, nil, false)
             case .failure(let e): error = e.localizedDescription
             }
         }
@@ -52,7 +53,7 @@ struct StartView: View {
             TextField("Name", text: $newName)
             Button("Create") {
                 guard let t = naming else { return }
-                do { open(try store.create(from: t, name: newName), false, nil) } catch { self.error = error.localizedDescription }
+                do { open(try store.create(from: t, name: newName), false, nil, true) } catch { self.error = error.localizedDescription }
                 naming = nil
             }
             Button("Cancel", role: .cancel) { naming = nil }
@@ -119,19 +120,17 @@ struct StartView: View {
     private var actions: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
-                let templates = store.templates()
-                if templates.count == 1, let t = templates.first {
-                    actionButton("New board", "plus") { newName = t.lastPathComponent; naming = t }
-                } else {
-                    Menu {
-                        ForEach(templates, id: \.self) { t in Button(t.lastPathComponent) { newName = t.lastPathComponent; naming = t } }
-                    } label: { actionLabel("New board", "plus") }
-                    .menuStyle(.button).buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                if let t = store.blankTemplate {
+                    actionButton("New board", "plus") { newName = "board"; naming = t }
                 }
                 actionButton("Open folder", "square.and.arrow.down") { importing = true }
+                if store.demoTemplate != nil {
+                    actionButton("ESP32-S3 demo", "cpu") {
+                        do { open(try store.createDemo(), false, nil, true) } catch { self.error = error.localizedDescription }
+                    }
+                }
                 if let last = store.items.first {
-                    actionButton("Continue \(last.name)", "arrow.uturn.right") { open(last.url, last.external, nil) }
+                    actionButton("Continue \(last.name)", "arrow.uturn.right") { open(last.url, last.external, nil, false) }
                 }
             }
             .padding(.vertical, 8)
@@ -164,10 +163,10 @@ struct StartView: View {
             }
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(store.items) { p in
-                    Button { open(p.url, p.external, nil) } label: { ProjectCard(item: p) }
+                    Button { open(p.url, p.external, nil, false) } label: { ProjectCard(item: p) }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            Button("Open", systemImage: "arrow.up.forward.app") { open(p.url, p.external, nil) }
+                            Button("Open", systemImage: "arrow.up.forward.app") { open(p.url, p.external, nil, false) }
                             #if os(macOS)
                             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([p.url]) }
                             #endif
@@ -178,18 +177,18 @@ struct StartView: View {
         }
     }
 
-    /// A new board from the first template, with the description as the agent's first request.
+    /// A new, empty board with the description as the agent's first request.
     private func startWithPrompt() {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard hasKey else { showSettings = true; return }
-        guard let t = store.templates().first else { error = "No project template in the app bundle."; return }
+        guard let t = store.blankTemplate else { error = "No project template in the app bundle."; return }
         let name = text.split(separator: " ").prefix(4).joined(separator: "-").lowercased()
             .filter { $0.isLetter || $0.isNumber || $0 == "-" }
         do {
             let url = try store.create(from: t, name: name.isEmpty ? "board" : name)
             prompt = ""
-            open(url, false, text)
+            open(url, false, text, true)
         } catch { self.error = error.localizedDescription }
     }
 }

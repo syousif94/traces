@@ -44,29 +44,97 @@ struct ComponentsList: View {
 
     @Bindable var doc: DocumentModel
     var filter = ""
+    var addPart: () -> Void = {}
+    var ask: () -> Void = {}
+    @State private var info: String?
+    private var models = PackageModels.shared
+
     var body: some View {
-        VStack(spacing: 2) {
-            let comps = doc.circuit.components.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) || $0.displayPart.localizedCaseInsensitiveContains(filter) }
-            if comps.isEmpty {
-                Text(doc.circuit.isEmpty ? "Compiling…" : "No matches").foregroundStyle(Theme.muted).font(.callout).padding(12)
+        VStack(spacing: 0) {
+            let comps = doc.circuit.components.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) || $0.displayPart.localizedCaseInsensitiveContains(filter) || (doc.note(for: $0.name)?.purpose ?? "").localizedCaseInsensitiveContains(filter) }
+            if doc.circuit.components.isEmpty {
+                if doc.compiling || !doc.engineReady { Text("Compiling…").foregroundStyle(Theme.muted).font(.callout).padding(12) }
+                else { empty }
+            } else if comps.isEmpty {
+                Text("No matches").foregroundStyle(Theme.muted).font(.callout).padding(12)
             }
-            ForEach(comps) { c in
-                Button { doc.select(c.name, reveal: true) } label: {
-                    HStack {
-                        Text(c.name).foregroundStyle(c.name == doc.selection ? palette.accent : Theme.text)
-                        Spacer(minLength: 8)
-                        Text(c.displayPart).foregroundStyle(c.name == doc.selection ? palette.accent : Theme.muted).lineLimit(1)
-                    }
-                    .font(.system(size: 15))
-                    .padding(.horizontal, 12).frame(minHeight: 38)
-                    .background(RowBackground(selected: c.name == doc.selection))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+            ForEach(Array(comps.enumerated()), id: \.element.id) { i, c in
+                if i > 0 { Divider().padding(.leading, 12 + 34 + 10) }
+                row(c)
             }
         }
+        .task(id: doc.circuit.elementCount) { models.fetch(doc.circuit.components.compactMap(\.modelURL)) }
+        .sheet(item: Binding(get: { info.map(PartRef.init) }, set: { info = $0?.id })) { ref in
+            PartInfoSheet(doc: doc, name: ref.id).studioSheet(palette)
+        }
+    }
+
+    private func row(_ c: CircuitModel.Component) -> some View {
+        let selected = c.name == doc.selection
+        let purpose = doc.note(for: c.name)?.purpose
+        return HStack(spacing: 10) {
+            Button { doc.select(c.name, reveal: true) } label: {
+                HStack(spacing: 10) {
+                    // Same slot with or without a picture, so names and descriptions line up.
+                    Group {
+                        if let url = c.modelURL, let img = models.image(for: url) {
+                            img.resizable().scaledToFit()
+                        } else {
+                            Image(systemName: "cpu").font(.system(size: 16, weight: .light)).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(c.name).foregroundStyle(selected ? palette.accent : Theme.text)
+                            Spacer(minLength: 8)
+                            Text(c.displayPart).font(.system(size: 13)).foregroundStyle(selected ? palette.accent : Theme.muted).lineLimit(1)
+                        }
+                        if let purpose, !purpose.isEmpty {
+                            Text(purpose).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button { info = c.name } label: {
+                Image(systemName: "info.circle").font(.system(size: 15)).foregroundStyle(Theme.muted).frame(width: 28, height: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("About \(c.name)")
+        }
+        .font(.system(size: 15))
+        .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 6).frame(minHeight: 44)
+        .background(RowBackground(selected: selected))
+        .contextMenu {
+            Button("About \(c.name)", systemImage: "info.circle") { info = c.name }
+            Button("Describe with AI", systemImage: "sparkles") { doc.describeWithAgent(c.name) }
+        }
+    }
+
+    private var empty: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "cpu").font(.system(size: 28, weight: .light)).foregroundStyle(Theme.muted)
+            Text("No parts yet").font(.headline)
+            Text("Add a part from JLCPCB or DigiKey, or ask the agent to design the board for you.")
+                .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+            HStack(spacing: 8) {
+                Button(action: addPart) { Label("Add a part", systemImage: "plus") }
+                Button(action: ask) { Label("Ask the agent", systemImage: "sparkles") }
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.bordered).tint(palette.accent)
+            .padding(.top, 4)
+        }
+        .padding(.vertical, 24).padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
     }
 }
+
+private struct PartRef: Identifiable { let id: String }
 
 struct HistoryList: View {
     @Environment(\.palette) private var palette

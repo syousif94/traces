@@ -1,0 +1,267 @@
+{
+  "C1": {
+    "pins": {
+      "pin1": "V5",
+      "pin2": "GND"
+    },
+    "purpose": "10 µF input capacitor for the regulator (V5)."
+  },
+  "C2": {
+    "pins": {
+      "pin1": "3.3 V",
+      "pin2": "GND"
+    },
+    "purpose": "22 µF output capacitor for the regulator; the AMS1117 needs it to stay stable."
+  },
+  "C3": {
+    "pins": {
+      "pin1": "3.3 V",
+      "pin2": "GND"
+    },
+    "purpose": "100 nF decoupling right at the module's 3V3 pin."
+  },
+  "C4": {
+    "pins": {
+      "pin1": "3.3 V",
+      "pin2": "GND"
+    },
+    "purpose": "10 µF bulk capacitor for the module's Wi-Fi current bursts."
+  },
+  "C5": {
+    "pins": {
+      "pin1": "3.3 V",
+      "pin2": "GND"
+    },
+    "purpose": "100 nF decoupling for the CH340C."
+  },
+  "C6": {
+    "pins": {
+      "pin1": "EN",
+      "pin2": "GND"
+    },
+    "purpose": "1 µF EN delay capacitor: with R3, a ~10 ms power-on reset."
+  },
+  "D1": {
+    "datasheet": "https://www.lcsc.com/product-detail/C2480.html",
+    "pins": {
+      "anode": "J1_VBUS (5 V from J1)",
+      "cathode": "V5 rail, to the regulator"
+    },
+    "purpose": "SS14 Schottky diode: OR-ing J1's VBUS onto the V5 rail so plugging both ports in can't back-feed a host."
+  },
+  "D2": {
+    "datasheet": "https://www.lcsc.com/product-detail/C2480.html",
+    "pins": {
+      "anode": "J2_VBUS (5 V from J2)",
+      "cathode": "V5 rail, to the regulator"
+    },
+    "purpose": "SS14 Schottky diode: OR-ing J2's VBUS onto the V5 rail."
+  },
+  "J1": {
+    "datasheet": "https://www.lcsc.com/product-detail/C165948.html",
+    "pins": {
+      "CC1": "Configuration channel; 5.1k to GND tells the host this is a sink so it supplies 5 V",
+      "CC2": "Configuration channel for the flipped orientation; also 5.1k to GND",
+      "DN1": "USB D− (USB_DM); tied to DN2",
+      "DN2": "USB D− for the flipped plug (USB_DM)",
+      "DP1": "USB D+ (USB_DP); tied to DP2 so the plug works either way up",
+      "DP2": "USB D+ for the flipped plug (USB_DP)",
+      "EH1": "Shell / mounting tab, grounded",
+      "EH2": "Shell / mounting tab, grounded",
+      "EH3": "Shell / mounting tab, grounded",
+      "EH4": "Shell / mounting tab, grounded",
+      "GND1": "Ground",
+      "GND2": "Ground",
+      "SBU1": "Sideband use; not needed for USB 2.0, left open",
+      "SBU2": "Sideband use; left open",
+      "VBUS1": "5 V from the host, through D1 onto the V5 rail",
+      "VBUS2": "5 V from the host (second VBUS contact)"
+    },
+    "purpose": "USB-C receptacle (USB 2.0) — native USB, straight to the ESP32-S3's USB/JTAG controller (IO19/IO20). Wired as a sink: either port can power the board."
+  },
+  "J2": {
+    "datasheet": "https://www.lcsc.com/product-detail/C165948.html",
+    "pins": {
+      "CC1": "Configuration channel; 5.1k to GND tells the host this is a sink so it supplies 5 V",
+      "CC2": "Configuration channel for the flipped orientation; also 5.1k to GND",
+      "DN1": "USB D− (UART_DM); tied to DN2",
+      "DN2": "USB D− for the flipped plug (UART_DM)",
+      "DP1": "USB D+ (UART_DP); tied to DP2 so the plug works either way up",
+      "DP2": "USB D+ for the flipped plug (UART_DP)",
+      "EH1": "Shell / mounting tab, grounded",
+      "EH2": "Shell / mounting tab, grounded",
+      "EH3": "Shell / mounting tab, grounded",
+      "EH4": "Shell / mounting tab, grounded",
+      "GND1": "Ground",
+      "GND2": "Ground",
+      "SBU1": "Sideband use; not needed for USB 2.0, left open",
+      "SBU2": "Sideband use; left open",
+      "VBUS1": "5 V from the host, through D2 onto the V5 rail",
+      "VBUS2": "5 V from the host (second VBUS contact)"
+    },
+    "purpose": "USB-C receptacle (USB 2.0) — serial, through the CH340C (U3) to UART0. Wired as a sink: either port can power the board."
+  },
+  "LED1": {
+    "pins": {
+      "pin1": "Anode, from R5",
+      "pin2": "Cathode, to GND"
+    },
+    "purpose": "Green power LED: on whenever 3.3 V is up."
+  },
+  "Q1": {
+    "datasheet": "https://www.lcsc.com/product-detail/C20526.html",
+    "pins": {
+      "pin1": "Base, from DTR through R6",
+      "pin2": "Emitter, to RTS",
+      "pin3": "Collector, to EN"
+    },
+    "purpose": "MMBT3904 NPN, half of the auto-program circuit: pulls EN low when DTR is high and RTS low, so esptool can reset the chip."
+  },
+  "Q2": {
+    "datasheet": "https://www.lcsc.com/product-detail/C20526.html",
+    "pins": {
+      "pin1": "Base, from RTS through R7",
+      "pin2": "Emitter, to DTR",
+      "pin3": "Collector, to IO0"
+    },
+    "purpose": "MMBT3904 NPN, the other half of the auto-program circuit: pulls IO0 low when RTS is high and DTR low, entering the bootloader."
+  },
+  "R1": {
+    "pins": {
+      "pin1": "J1 CC1",
+      "pin2": "GND"
+    },
+    "purpose": "5.1k pull-down on J1's CC1: identifies the board as a USB-C sink so the host turns on VBUS."
+  },
+  "R2": {
+    "pins": {
+      "pin1": "J1 CC2",
+      "pin2": "GND"
+    },
+    "purpose": "5.1k pull-down on J1's CC2 (flipped plug)."
+  },
+  "R3": {
+    "pins": {
+      "pin1": "3.3 V",
+      "pin2": "EN"
+    },
+    "purpose": "10k pull-up on EN; with C6 it holds the chip in reset until 3.3 V is steady."
+  },
+  "R4": {
+    "pins": {
+      "pin1": "3.3 V",
+      "pin2": "IO0"
+    },
+    "purpose": "10k pull-up on IO0 so the chip boots from flash unless BOOT is held."
+  },
+  "R5": {
+    "pins": {
+      "pin1": "3.3 V",
+      "pin2": "LED1 anode"
+    },
+    "purpose": "1k current limit for the power LED (about 1 mA)."
+  },
+  "R6": {
+    "pins": {
+      "pin1": "DTR",
+      "pin2": "Q1 base"
+    },
+    "purpose": "10k base resistor for Q1."
+  },
+  "R7": {
+    "pins": {
+      "pin1": "RTS",
+      "pin2": "Q2 base"
+    },
+    "purpose": "10k base resistor for Q2."
+  },
+  "R8": {
+    "pins": {
+      "pin1": "J2 CC1",
+      "pin2": "GND"
+    },
+    "purpose": "5.1k pull-down on J2's CC1: identifies the board as a USB-C sink."
+  },
+  "R9": {
+    "pins": {
+      "pin1": "J2 CC2",
+      "pin2": "GND"
+    },
+    "purpose": "5.1k pull-down on J2's CC2 (flipped plug)."
+  },
+  "SW1": {
+    "datasheet": "https://www.lcsc.com/product-detail/C318884.html",
+    "pins": {
+      "A": "IO0 side (A and B are joined inside)",
+      "B": "IO0 side",
+      "C": "Ground side (C and D are joined inside)",
+      "D": "Ground side"
+    },
+    "purpose": "BOOT button: hold while pressing RESET to start the ROM bootloader (pulls IO0 low)."
+  },
+  "SW2": {
+    "datasheet": "https://www.lcsc.com/product-detail/C318884.html",
+    "pins": {
+      "A": "EN side (A and B are joined inside)",
+      "B": "EN side",
+      "C": "Ground side (C and D are joined inside)",
+      "D": "Ground side"
+    },
+    "purpose": "RESET button: pulls EN low to restart the ESP32-S3."
+  },
+  "U1": {
+    "datasheet": "https://www.espressif.com/sites/default/files/documentation/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf",
+    "pins": {
+      "3V3": "3.3 V supply from the AMS1117 (U2), decoupled by C3/C4",
+      "EN": "Chip enable: high runs, low resets. R3/C6 delay it at power-up; RESET (SW2) and the auto-program circuit pull it low",
+      "GND1": "Ground",
+      "GND2": "Ground",
+      "GND3": "Ground (exposed pad under the module)",
+      "IO0": "Strapping pin: low at reset enters the ROM bootloader. Pulled up by R4; BOOT (SW1) or Q2 pull it low",
+      "IO19": "Native USB D− (USB_DM), to J1",
+      "IO20": "Native USB D+ (USB_DP), to J1",
+      "IO3": "Strapping pin (JTAG source select); free GPIO",
+      "IO35": "Used by the octal PSRAM on N8R8 modules — don't use",
+      "IO36": "Used by the octal PSRAM — don't use",
+      "IO37": "Used by the octal PSRAM — don't use",
+      "IO45": "Strapping pin (VDD_SPI voltage); leave floating or low",
+      "IO46": "Strapping pin (boot messages); free GPIO, keep low at reset",
+      "IO48": "Free GPIO (the RGB LED pin on Espressif's DevKitC)",
+      "RXD0": "UART0 receive, from the CH340C's TXD",
+      "TXD0": "UART0 transmit, to the CH340C's RXD (console and flashing)"
+    },
+    "purpose": "ESP32-S3-WROOM-1-N8R8: the main microcontroller module — dual-core 240 MHz Xtensa LX7, Wi-Fi + Bluetooth LE, 8 MB flash, 8 MB PSRAM and a PCB antenna (kept at the board's top edge, clear of copper)."
+  },
+  "U2": {
+    "datasheet": "http://www.advanced-monolithic.com/pdf/ds1117.pdf",
+    "pins": {
+      "GND": "Ground (fixed-output version: ADJ/GND)",
+      "VIN": "5 V input (V5), with C1",
+      "VOUT1": "3.3 V output (V3_3), with C2",
+      "VOUT2": "3.3 V output tab; same as VOUT1, also the heatsink"
+    },
+    "purpose": "AMS1117-3.3 linear regulator: 5 V (V5, from either USB port) → 3.3 V for the module and CH340C, up to 1 A."
+  },
+  "U3": {
+    "datasheet": "https://www.wch-ic.com/downloads/CH340DS1_PDF.html",
+    "pins": {
+      "D_NEG": "USB D− (UART_DM), from J2",
+      "D_POS": "USB D+ (UART_DP), from J2",
+      "GND": "Ground",
+      "NC_": "No connection",
+      "N_CTS": "Clear to send; unused",
+      "N_DCD": "Carrier detect; unused",
+      "N_DSR": "Data set ready; unused",
+      "N_DTR": "Modem DTR (active low); drives the auto-program circuit (Q1/Q2) with RTS",
+      "N_OUT": "Sleep / modem output; unused",
+      "N_RI": "Ring indicator; unused",
+      "N_RTS": "Modem RTS (active low); drives the auto-program circuit with DTR",
+      "R232": "RS-232 mode select; left open (off)",
+      "RXD": "Serial data in, from the ESP32's TXD0",
+      "TXD": "Serial data out, to the ESP32's RXD0",
+      "V3": "Internal regulator pin; tied to VCC when running from 3.3 V",
+      "VCC": "Supply, 3.3 V here"
+    },
+    "purpose": "CH340C USB-to-UART bridge on J2: the serial console and flashing port. Internal oscillator, so no crystal."
+  }
+}

@@ -175,3 +175,15 @@ struct Palette: Equatable {
 extension EnvironmentValues {
     @Entry var palette: Palette = .home
 }
+
+extension View {
+    /// A sheet over the studio: the studio's palette, colour scheme and canvas behind it
+    /// (sheets don't inherit the studio's environment).
+    func studioSheet(_ palette: Palette) -> some View {
+        self
+            .environment(\.palette, palette)
+            .environment(\.colorScheme, palette.scheme)
+            .tint(palette.accent)
+            .presentationBackground(palette.canvas)
+    }
+}

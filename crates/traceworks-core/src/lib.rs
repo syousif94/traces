@@ -3,7 +3,7 @@
 //! - [`project::Project`]: one open project folder. Owns every write to it (code editor, touch
 //!   placement, agent), the agent's pending branch (an overlay committed to `agent/<slug>`), and git.
 //! - [`tools`]: the typed tool registry. The in-app agent and the Mac MCP server both call it.
-//! - [`agent::Agent`]: the tool-calling loop with Anthropic and OpenAI-compatible providers.
+//! - [`agent::Agent`]: the tool-calling loop with Claude (Anthropic API) and OpenRouter providers.
 //! - [`EngineHost`]: implemented in Swift; runs the embedded tscircuit engine and the renderers.
 
 uniffi::setup_scaffolding!();
