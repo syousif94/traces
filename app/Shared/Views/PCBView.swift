@@ -24,6 +24,7 @@ struct PCBView: View {
                 tt.size = size
                 let overlay = PCBOverlay(
                     selection: doc.selection,
+                    highlight: Set(doc.selected),
                     ghost: dragging.map { ($0.name, ghostOffset) },
                     measure: doc.measureA.map { ($0, doc.measureB) },
                     routeFrom: doc.routeFrom?.at,
@@ -70,8 +71,8 @@ struct PCBView: View {
             .onChanged { v in
                 if dragging == nil, panStart == nil {
                     let p = t.toBoard(v.startLocation)
-                    if doc.tool == .select, !doc.showsAgentView, let c = doc.circuit.hitTest(p), c.name == doc.selection || doc.selection == nil {
-                        doc.selection = c.name
+                    if doc.tool == .select, !doc.showsAgentView, let c = doc.circuit.hitTest(p), doc.selected.contains(c.name) || doc.selected.isEmpty {
+                        if !doc.selected.contains(c.name) { doc.selection = c.name }
                         dragging = (c.name, c.center)
                     } else {
                         panStart = t.center
@@ -124,7 +125,7 @@ struct PCBView: View {
         let p = t.toBoard(loc)
         switch doc.tool {
         case .select:
-            doc.select(doc.circuit.hitTest(p)?.name, reveal: true)
+            doc.select(doc.circuit.hitTest(p)?.name, reveal: true, adding: addingModifier)
         case .measure:
             if doc.measureA == nil || doc.measureB != nil {
                 doc.measureA = CGPoint(x: doc.snap(p.x), y: doc.snap(p.y)); doc.measureB = nil
@@ -162,6 +163,15 @@ struct PCBView: View {
             Text("From \(r.component).\(r.port): tap the other pad").font(.callout).padding(10).glassPanel(radius: 14)
         }
     }
+}
+
+/// Shift or ⌘ held with a click: add to the selection (Mac).
+@MainActor var addingModifier: Bool {
+    #if os(macOS)
+    !NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty
+    #else
+    false
+    #endif
 }
 
 #if os(macOS)

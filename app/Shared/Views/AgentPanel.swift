@@ -7,9 +7,14 @@ struct AgentPanel: View {
     var compact = false
     var onClose: (() -> Void)?
     var openSettings: (() -> Void)?
+    /// Room kept on the right for a camera that the panel runs past (`StudioWorkspace.cameraStrip`),
+    /// so the input stays out from under it.
+    var cameraClearance: CGFloat = 0
     @State private var speech = SpeechInput()
     @State private var pendingSend: Task<Void, Never>?
     @State private var showDiff = false
+    /// Tool and thinking rows that are open.
+    @State private var expanded: Set<String> = []
     private var session: AgentSession { doc.agent }
 
     var body: some View {
@@ -20,7 +25,7 @@ struct AgentPanel: View {
                     LazyVStack(alignment: .leading, spacing: compact ? 8 : 10) {
                         if session.items.isEmpty { emptyState }
                         if compact { compactItems } else { ForEach(session.items) { item($0) } }
-                        if session.running {
+                        if session.running, session.items.last?.live != true {
                             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").foregroundStyle(Theme.muted) }
                                 .font(.callout).id("running")
                         }
@@ -30,6 +35,10 @@ struct AgentPanel: View {
                     .padding(16)
                 }
                 .onChange(of: session.items.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                // Streaming thinking grows the last row: keep it in view.
+                .onChange(of: session.items.last?.live == true ? session.items.last?.text.count : nil) { _, _ in
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
                 .onChange(of: doc.pendingChange?.added) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             }
             input
@@ -151,27 +160,144 @@ struct AgentPanel: View {
         switch i.kind {
         case .user:
             HStack { Spacer(minLength: 40); Text(i.text).padding(.horizontal, 16).padding(.vertical, 12)
-                .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous)).foregroundStyle(.white) }
+                .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous)).foregroundStyle(.white)
+                #if os(iOS)
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
+                #endif
+                .contextMenu { copyButton(i.text) } }
         case .text:
             VStack(alignment: .leading, spacing: 4) {
-                Text(.init(i.text)).foregroundStyle(Theme.text).textSelection(.enabled)
+                Text(.init(i.text)).foregroundStyle(Theme.text)
+                    #if os(macOS)
+                    .textSelection(.enabled)   // drag to select part; right-click copies the whole reply
+                    #endif
                 if let u = i.usage { usageLine(u) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+            .contextMenu { copyButton(i.text) }
         case .error:
             Label(i.text, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warning).font(.callout)
+                .contextMenu { copyButton(i.text) }
+        case .thinking:
+            thinkingRow(i)
         case .tool:
-            HStack {
-                Text("\(i.name)\(i.args.isEmpty ? "" : " " + i.args)").lineLimit(1)
-                Spacer()
-                if let u = i.usage { usageLine(u) }
-                if i.running { ProgressView().controlSize(.mini) } else {
-                    Text(i.chip).foregroundStyle(chipColor(i))
+            let open = expanded.contains(i.id)
+            let hasDetail = !i.input.isEmpty || !i.result.isEmpty || i.image != nil
+            VStack(alignment: .leading, spacing: 8) {
+                Button { toggle(i.id) } label: {
+                    HStack {
+                        if hasDetail {
+                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(open ? 90 : 0))
+                        }
+                        Text("\(i.name)\(i.args.isEmpty ? "" : " " + i.args)").lineLimit(1)
+                        Spacer()
+                        if let u = i.usage { usageLine(u) }
+                        if i.running { ProgressView().controlSize(.mini) } else {
+                            Text(i.chip).foregroundStyle(chipColor(i))
+                        }
+                    }
+                    .frame(minHeight: 40)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasDetail)
+                .contextMenu {
+                    copyButton("\(i.name)\(i.args.isEmpty ? "" : " " + i.args)", "Copy Call")
+                    if !i.input.isEmpty, i.input != "{}" { copyButton(i.input, "Copy Arguments") }
+                    if !i.result.isEmpty { copyButton(i.result, i.ok ? "Copy Result" : "Copy Error") }
+                }
+                if open {
+                    if let data = i.image, let img = Self.image(data) {
+                        img.resizable().scaledToFit().frame(maxHeight: 260)
+                            .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                    }
+                    if !i.input.isEmpty, i.input != "{}" { detailBlock("Arguments", i.input) }
+                    if !i.result.isEmpty { detailBlock(i.ok ? "Result" : "Error", i.result) }
                 }
             }
             .font(Theme.mono(13))
-            .padding(.horizontal, 14).frame(minHeight: 40)
+            .padding(.horizontal, 14).padding(.bottom, open ? 12 : 0)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
+    }
+
+    private func toggle(_ id: String) {
+        withAnimation(.snappy(duration: 0.25)) {
+            if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+        }
+    }
+
+    /// The model's thinking: while it streams, its last four lines show and scroll up as more
+    /// arrives; tap to read all of it.
+    private func thinkingRow(_ i: AgentSession.Item) -> some View {
+        let open = expanded.contains(i.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            Button { toggle(i.id) } label: {
+                HStack(spacing: 6) {
+                    Label(i.live ? "Thinking…" : "Thought", systemImage: "brain")
+                        .symbolEffect(.pulse, isActive: i.live)
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Spacer(minLength: 0)
+                }
+                .font(.callout).foregroundStyle(Theme.muted)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { if !i.text.isEmpty { copyButton(i.text, "Copy Thinking") } }
+            if open {
+                Text(i.text).font(.callout).foregroundStyle(Theme.muted).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if i.live, !i.text.isEmpty {
+                // The tail, in a four-line window that fades out at the top.
+                Text(Self.tail(i.text))
+                    .font(.callout).foregroundStyle(Theme.muted)
+                    .lineLimit(4).truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                    .mask(LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .black, location: 0.45)],
+                                         startPoint: .top, endPoint: .bottom))
+            }
+        }
+    }
+
+    /// About the last four lines of some text, so `.head` truncation keeps the newest words.
+    private static func tail(_ text: String) -> String {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).suffix(4).joined(separator: "\n")
+        return lines.count > 600 ? "…" + lines.suffix(600) : lines
+    }
+
+    /// A context-menu item that puts `text` on the clipboard.
+    private func copyButton(_ text: String, _ title: String = "Copy") -> some View {
+        Button(title, systemImage: "doc.on.doc") {
+            #if os(macOS)
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+            #else
+            UIPasteboard.general.string = text
+            #endif
+        }
+    }
+
+    private func detailBlock(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                Text(text).font(Theme.mono(12)).textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(8)
+            }
+            .frame(maxHeight: 220)
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private static func image(_ data: Data) -> Image? {
+        #if os(macOS)
+        NSImage(data: data).map { Image(nsImage: $0) }
+        #else
+        UIImage(data: data).map { Image(uiImage: $0) }
+        #endif
     }
 
     /// iPhone: user bubble, then compact wrapped chips, then text.
@@ -182,14 +308,19 @@ struct AgentPanel: View {
             if g.first?.kind == .tool {
                 FlowLayout(spacing: 8) {
                     ForEach(g) { t in
-                        HStack(spacing: 6) {
-                            Text(t.name == "edit_file" || t.name == "read_file" ? "\(t.name.replacingOccurrences(of: "_file", with: "")) \(t.args)" : t.name)
-                            if t.running { ProgressView().controlSize(.mini) } else { Image(systemName: t.ok ? "checkmark" : "xmark").font(.system(size: 11, weight: .bold)) }
+                        Button { toggle(t.id) } label: {
+                            HStack(spacing: 6) {
+                                Text(t.name == "edit_file" || t.name == "read_file" ? "\(t.name.replacingOccurrences(of: "_file", with: "")) \(t.args)" : t.name)
+                                if t.running { ProgressView().controlSize(.mini) } else { Image(systemName: t.ok ? "checkmark" : "xmark").font(.system(size: 11, weight: .bold)) }
+                            }
+                            .font(Theme.mono(14)).padding(.horizontal, 12).frame(minHeight: 40)
+                            .background(Color.primary.opacity(expanded.contains(t.id) ? 0.14 : 0.06), in: .capsule)
                         }
-                        .font(Theme.mono(14)).padding(.horizontal, 12).frame(minHeight: 40)
-                        .background(Color.primary.opacity(0.06), in: .capsule)
+                        .buttonStyle(.plain)
                     }
                 }
+                // Tapped chips open below the run, one after another.
+                ForEach(g.filter { expanded.contains($0.id) }) { t in item(t) }
                 // The model calls behind this run of tool calls.
                 let used = g.compactMap(\.usage)
                 if !used.isEmpty {
@@ -280,6 +411,7 @@ struct AgentPanel: View {
         .padding(.leading, 16).padding(.trailing, 6).padding(.vertical, 6)
         .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(12)
+        .padding(.trailing, cameraClearance)
         .alert("Speech", isPresented: Binding(get: { speech.error != nil }, set: { if !$0 { speech.error = nil } })) {} message: { Text(speech.error ?? "") }
     }
 

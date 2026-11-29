@@ -86,7 +86,7 @@ struct StartView: View {
         }
     }
 
-    private var hasKey: Bool { !AppSettings.shared.anthropicKey.isEmpty }
+    private var hasKey: Bool { AppSettings.shared.hasKey(AppSettings.shared.provider) }
 
     private var promptCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -97,10 +97,9 @@ struct StartView: View {
                 .focused($promptFocused)
                 .onSubmit(startWithPrompt)
             HStack {
+                providerMenu
                 if !hasKey {
                     Button("Add a key") { showSettings = true }.font(.footnote).buttonStyle(.plain).foregroundStyle(palette.accent)
-                } else {
-                    Text(AppSettings.shared.anthropicModel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
                 Button(action: startWithPrompt) {
@@ -114,6 +113,21 @@ struct StartView: View {
         }
         .padding(16)
         .glassEffect(in: .rect(cornerRadius: 26))
+    }
+
+    /// Which provider the new board's agent starts on (shared with the boards' own model menus).
+    private var providerMenu: some View {
+        let settings = AppSettings.shared
+        return Menu {
+            Picker("Model", selection: Binding(get: { settings.provider }, set: { settings.provider = $0 })) {
+                Text("Claude (Anthropic API)").tag("anthropic")
+                Text("OpenRouter").tag("openrouter")
+            }
+        } label: {
+            Text(settings.label(provider: settings.provider)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .task { await settings.loadOpenRouterModels() }
     }
 
     /// Scrolls sideways when the buttons don't fit, running to the screen edges.

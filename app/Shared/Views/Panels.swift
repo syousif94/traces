@@ -70,10 +70,10 @@ struct ComponentsList: View {
     }
 
     private func row(_ c: CircuitModel.Component) -> some View {
-        let selected = c.name == doc.selection
+        let selected = doc.selected.contains(c.name)
         let purpose = doc.note(for: c.name)?.purpose
         return HStack(spacing: 10) {
-            Button { doc.select(c.name, reveal: true) } label: {
+            Button { doc.select(c.name, reveal: true, adding: addingModifier) } label: {
                 HStack(spacing: 10) {
                     // Same slot with or without a picture, so names and descriptions line up.
                     Group {

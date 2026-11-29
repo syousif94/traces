@@ -106,6 +106,14 @@ final class ProjectStore {
             json["name"] = dest.lastPathComponent
             if let d = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) { try? d.write(to: pkg) }
         }
+        // Start the board's agent on the provider last picked, not the core's default (Claude).
+        let settings = AppSettings.shared
+        let json: [String: Any] = ["network_tools": true, "provider": settings.provider, "model": settings.model(provider: settings.provider)]
+        let dir = dest.appendingPathComponent(".traceworks", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let d = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) {
+            try? d.write(to: dir.appendingPathComponent("settings.json"))
+        }
         reload()
         Thumbnails.generate(for: dest)
         return dest

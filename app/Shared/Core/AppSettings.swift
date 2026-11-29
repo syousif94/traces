@@ -13,6 +13,8 @@ final class AppSettings {
     var anthropicKey: String { didSet { Keychain.set(anthropicKey, for: "anthropic") } }
     var openRouterModel: String { didSet { rememberOpenRouterModel() } }
     var openRouterKey: String { didSet { Keychain.set(openRouterKey, for: "openrouter") } }
+    /// The provider new boards start on (the home screen's agent): the one last picked in any board.
+    var provider: String { didSet { d.set(provider, forKey: "provider") } }
     /// The last few OpenRouter models used, newest first (the agent header's quick menu).
     private(set) var recentOpenRouterModels: [String]
     var mcpEnabled: Bool { didSet { d.set(mcpEnabled, forKey: "mcpEnabled") } }
@@ -32,6 +34,9 @@ final class AppSettings {
         openRouterModel = d.string(forKey: "openRouterModel") ?? ""
         openRouterKey = Keychain.get("openrouter") ?? ""
         recentOpenRouterModels = d.stringArray(forKey: "recentOpenRouterModels") ?? []
+        // Before this was remembered: OpenRouter if that's the only key there is.
+        let ak = Keychain.get("anthropic") ?? "", ok = Keychain.get("openrouter") ?? ""
+        provider = d.string(forKey: "provider") ?? (ak.isEmpty && !ok.isEmpty ? "openrouter" : "anthropic")
         mcpEnabled = d.object(forKey: "mcpEnabled") as? Bool ?? true
         digikeyClientId = Keychain.get("digikeyClientId") ?? ""
         digikeyClientSecret = Keychain.get("digikeyClientSecret") ?? ""
@@ -62,6 +67,9 @@ final class AppSettings {
             openRouterError = "Couldn't load OpenRouter's models: \(error.localizedDescription)"
         }
     }
+
+    /// The model a project on `provider` should record in its settings.
+    func model(provider: String) -> String { provider == "openrouter" ? openRouterModel : anthropicModel }
 
     func openRouterInfo(_ id: String) -> OpenRouter.Model? { openRouterModels.first { $0.id == id } }
 

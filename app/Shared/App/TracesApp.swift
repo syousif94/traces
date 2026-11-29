@@ -21,13 +21,26 @@ struct RootView: View {
     @State private var doc: DocumentModel?
     @State private var error: String?
 
+    /// The studio is showing. Closing turns this off first and lets the slide out finish
+    /// before the document itself is closed (`finishClose`).
+    @State private var presented = false
+
     var body: some View {
+        // On iOS the studio slides in over the start page like a navigation push (and back out),
+        // without a navigation stack: a pushed screen keeps the hidden status bar's safe area
+        // (a strip down the side on the iPhone Duo), so the studio would stop short of the edge.
         ZStack {
             EngineHostView()
-            if let doc {
+            if presented, let doc {
                 workspace(doc).id(doc.url)
+                    // Slide as one piece: without it the dock's panels land in place a few frames
+                    // ahead of the rest as the studio slides in.
+                    .geometryGroup()
+                    .transition(.move(edge: .trailing))
+                    .zIndex(1)
             } else {
-                StartView(store: store) { url, scoped, prompt, new in openProject(url, scoped: scoped, prompt: prompt, new: new) }
+                start
+                    .transition(.pushedAside)
             }
         }
         .alert("Couldn't open project", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
@@ -46,6 +59,10 @@ struct RootView: View {
         }
     }
 
+    private var start: some View {
+        StartView(store: store) { url, scoped, prompt, new in openProject(url, scoped: scoped, prompt: prompt, new: new) }
+    }
+
     /// The same Nurby-style studio on Mac, iPad and iPhone; it adapts to the window's shape.
     private func workspace(_ doc: DocumentModel) -> some View {
         StudioWorkspace(doc: doc, onClose: close)
@@ -56,15 +73,48 @@ struct RootView: View {
             let d = try DocumentModel(url: url, securityScoped: scoped)
             // New boards start on the schematic.
             if new { d.viewMode = .schematic }
+            if let doc, doc !== d { doc.close() }
             doc = d
+            withAnimation(.push) { presented = true }
             if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
         } catch { self.error = error.localizedDescription }
     }
 
     private func close() {
-        doc?.close()
+        guard let closing = doc else { return }
+        withAnimation(.push) { presented = false } completion: { finishClose(closing) }
+    }
+
+    /// Closes `closing` once its studio is off screen, unless another project has replaced it
+    /// or it was opened again meanwhile.
+    private func finishClose(_ closing: DocumentModel) {
+        guard doc === closing, !presented else { return }
+        closing.close()
         doc = nil
         store.reload()
+    }
+}
+
+extension Animation {
+    /// The timing of a navigation push on iOS; the Mac switches at once, as before.
+    static var push: Animation? {
+        #if os(iOS)
+        .spring(duration: 0.4, bounce: 0)
+        #else
+        nil
+        #endif
+    }
+}
+
+extension AnyTransition {
+    /// The page underneath a push: it slides a third of its width the other way.
+    static var pushedAside: AnyTransition { .modifier(active: PushedAside(fraction: -0.3), identity: PushedAside(fraction: 0)) }
+}
+
+private struct PushedAside: ViewModifier {
+    let fraction: CGFloat
+    func body(content: Content) -> some View {
+        content.visualEffect { effect, proxy in effect.offset(x: proxy.size.width * fraction) }
     }
 }
 

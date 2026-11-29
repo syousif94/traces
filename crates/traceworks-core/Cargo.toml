@@ -19,6 +19,8 @@ similar = "2"
 diffy = "0.4"
 base64 = "0.22"
 regex = "1"
+# Datasheets: send the model only the pages it asks for.
+lopdf = { version = "0.47", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

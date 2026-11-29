@@ -44,6 +44,10 @@ pub fn mcp_handle(project: Arc<Project>, host: Arc<dyn EngineHost>, request: Str
             if let Some(png) = out.image_png {
                 content.push(json!({"type": "image", "mimeType": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(png)}));
             }
+            if let Some((pdf, title)) = out.document_pdf {
+                content.push(json!({"type": "resource", "resource": {"uri": format!("traces://datasheet/{title}.pdf"), "mimeType": "application/pdf",
+                                    "blob": base64::engine::general_purpose::STANDARD.encode(pdf)}}));
+            }
             json!({"content": content, "isError": out.is_error})
         }
         _ => return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("method not found: {method}")}}).to_string()),

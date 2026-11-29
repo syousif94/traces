@@ -4,23 +4,23 @@ import SwiftUI
 /// one bar floating at the bottom (back, the Schematic / PCB / 3D / Code switcher, the view's
 /// tools, PCB layers, DRC and the panels button; drag it up or down to resize or hide the
 /// panels), and one sidebar on the right: the drawer (parts, layers, files, history) above the agent; the
-/// parts library opens as a sheet. Drag the gap between them to share the height; drag the gap or the
-/// sidebar's left edge sideways to put it away, and pull it back from the right edge. When the
-/// window is taller than wide the two panels sit side by side along the bottom instead (drag their
-/// top edge to resize or put them away); on a narrow screen they page sideways, with a Selected
-/// page first, so the board always stays in sight.
+/// parts library opens as a sheet. Each panel is a fixed 80% of the height
+/// (not resizable; together they scroll); drag the sidebar's left edge sideways to put it away, and pull it
+/// back from the right edge. When the
+/// window is taller than wide the panels sit along the bottom instead (drag their top edge to resize
+/// or put them away) and page sideways: Selected first, the drawer in the middle (where they open)
+/// and the agent last, so the board always stays in sight.
 struct StudioWorkspace: View {
     @Bindable var doc: DocumentModel
     var onClose: () -> Void
     @State private var drawerTab: DrawerTab = .parts
     @State private var library = false
     @State private var showSettings = false
-    /// The drawer's share of the sidebar's height (the agent gets the rest).
-    @AppStorage("sidebarSplit") private var split = 0.5
-    @State private var splitStart: Double?
+    /// Each stacked side panel is a fixed 80% of the sidebar's height (not resizable); together
+    /// they are taller than it, so the sidebar scrolls.
+    private let sidePanelShare: CGFloat = 0.8
     /// Live sideways drag of the sidebar (points, + = towards the right edge).
     @State private var slide: CGFloat = 0
-    @State private var gapAxis: Axis?
     @State private var screen: CGSize = .zero
     /// The size that decides side or bottom panels (ignores the keyboard shortening the screen).
     @State private var layoutSize: CGSize = .zero
@@ -31,6 +31,10 @@ struct StudioWorkspace: View {
     /// Which bottom panel is in view when they page sideways (0 selected, 1 drawer, 2 agent).
     @State private var dockPage: Int? = 1
     @State private var keyboardUp = false
+    #if os(iOS)
+    /// Where the keyboard last said it would be (screen coordinates).
+    @State private var keyboardFrame: CGRect = .zero
+    #endif
     /// A drag on the bar is resizing the panels (vertical) rather than scrolling it.
     @State private var barAxis: Axis?
     /// A finger is held on the bar reading names: its drag doesn't move the panels.
@@ -52,8 +56,9 @@ struct StudioWorkspace: View {
     private let gap: CGFloat = 12
     /// The bar and the space under it.
     private let barBand: CGFloat = 56 + 14
-    private let dockPanelMax: CGFloat = 440
-    private let dockPanelMin: CGFloat = 300
+    private let dockPanelMax: CGFloat = 640
+    /// How much of the panels beside the one in view peeks in on each side.
+    private let dockPeek: CGFloat = 16
     #if os(macOS)
     /// Room for the window's traffic lights above the back button.
     private let topInset: CGFloat = 30
@@ -64,19 +69,22 @@ struct StudioWorkspace: View {
     private var narrow: Bool { compact || (screen.width > 0 && screen.width < 700) }
     private var docked: Bool { layoutSize.height > layoutSize.width }
     private var typingDocked: Bool { docked && keyboardUp }
-    private var dockPaged: Bool { screen.width - margin * 2 < dockPanelMin * 2 + gap }
     /// The whole width, including a side safe area (the Duo's outer screen keeps its camera down the
     /// right edge, but the bottom of that strip is free for the bar and the panels).
     private var fullWidth: CGFloat { screen.width + insets.leading + insets.trailing }
-    /// Paged panels take 80% of the width, so the ones beside peek in equally on both sides.
-    private var dockPanelWidth: CGFloat { max(min((fullWidth * 0.8).rounded(), dockPanelMax), 200) }
+    /// Paged panels take nearly the whole width, leaving the ones beside peeking in equally on both sides.
+    private var dockPanelWidth: CGFloat { max(min((fullWidth - (dockPeek + gap) * 2).rounded(), dockPanelMax), 200) }
     /// On a narrow docked screen the button that brings the panels back sits beside the bar.
     private var buttonBesideBar: Bool { docked && narrow }
     private var dockHeight: CGFloat { (screen.height * dockShare).rounded() }
     private var dockOff: CGFloat { dockHeight + margin * 2 + insets.bottom + 16 }
     private var dockOffset: CGFloat { min(max((showSidebar ? 0 : dockOff) + dockDrag, 0), dockOff) }
     private var dockVisible: CGFloat { docked ? max(dockHeight + margin - dockOffset, 0) : 0 }
-    private var sidebarOff: CGFloat { sidebarWidth + margin * 2 + insets.trailing + 16 }
+    private var sidebarOff: CGFloat { sidebarWidth + margin * 2 + 16 }   // it runs under the right safe area
+    /// The camera's strip down the right side (the closed iPhone Duo held with the camera on the
+    /// right; it stays with the status bar hidden). The side sidebar runs under it to the screen
+    /// edge; only its bottom, the agent's input, keeps clear of the camera there.
+    private var cameraStrip: CGFloat { docked ? 0 : insets.trailing }
     private var sidebarOffset: CGFloat { min(max((showSidebar ? 0 : sidebarOff) + slide, 0), sidebarOff) }
     private var sidebarAway: Bool { docked ? dockOffset > 0 : sidebarOffset > 0 }
     /// Width the side sidebar covers (0 when docked or put away).
@@ -111,10 +119,22 @@ struct StudioWorkspace: View {
         }
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
         #if os(iOS)
-        // Up only when an on-screen keyboard really covers the screen: with a hardware keyboard
-        // iPadOS still "shows" one (the shortcuts bar or nothing at all), and the bar must stay.
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardChanged($0) }
+        // Up only while an on-screen keyboard really covers part of the screen: with a hardware keyboard
+        // iPadOS still "shows" one (the shortcuts bar or nothing at all), and a keyboard left over from
+        // before a rotation doesn't count, so the bar never stays hidden.
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardMoved($0) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { keyboardMoved($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in keyboardUp = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            // After a rotation the keyboard announces itself again if it is still up.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { checkKeyboard() }
+        }
+        // Over the keyboard: Done puts it away.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if keyboardUp { keyboardDone.transition(.opacity.combined(with: .move(edge: .bottom))) }
+        }
+        .animation(.easeOut(duration: 0.2), value: keyboardUp)
         .statusBarHidden(true)
         #endif
         .workspaceChrome(doc)
@@ -146,7 +166,8 @@ struct StudioWorkspace: View {
     // MARK: Selection
 
     private var showsSelectionCard: Bool {
-        doc.viewMode == .pcb && doc.selection != nil && !(docked && dockPaged && dockOffset == 0)
+        // Docked, the Selected page has it (and on a narrow screen the card would cover the board).
+        doc.viewMode == .pcb && doc.selection != nil && !(docked && dockOffset == 0 && (narrow || dockPage == 0))
     }
 
     /// The selected part's exact position, top left of the open area.
@@ -163,7 +184,7 @@ struct StudioWorkspace: View {
             .padding(margin)
             .padding(.top, topInset)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !docked { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
+            if !docked { Color.clear.frame(width: max(sideCover - insets.trailing, 0)).allowsHitTesting(false) }
         }
         .animation(.snappy(duration: 0.25), value: doc.selection)
     }
@@ -209,8 +230,9 @@ struct StudioWorkspace: View {
             .frame(maxWidth: .infinity)
             if !docked { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
         }
-        // Docked (portrait), the side insets are only a camera strip up top: use the bottom of it.
-        .ignoresSafeArea(.container, edges: docked ? .horizontal : [])
+        // The side insets are only a camera strip up top (the Duo, either way up): the bar runs along
+        // the bottom under it, to the screen's edges.
+        .ignoresSafeArea(.container, edges: .horizontal)
     }
 
     /// Up or down on the bar does what the panels' top edge does: resize them, or drag them away
@@ -246,27 +268,29 @@ struct StudioWorkspace: View {
     }
 
     private var agentPanel: some View {
-        AgentPanel(doc: doc, compact: narrow, openSettings: { showSettings = true })
+        AgentPanel(doc: doc, compact: narrow, openSettings: { showSettings = true },
+                   cameraClearance: max(cameraStrip - margin, 0))
             .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
             .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
     }
 
-    /// Drawer above, agent below, with the gap between them as the (invisible) divider.
+    /// Drawer above, agent below, each a fixed 80% of the sidebar's height; together they are
+    /// taller than it, so the sidebar scrolls.
     private var side: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
             GeometryReader { geo in
-                let total = max(geo.size.height - gap, 1)
-                let top = min(max(total * split, 140), max(total - 180, 140))
-                VStack(spacing: 0) {
-                    editor.frame(height: top)
-                    Color.clear
-                        .frame(height: gap)
-                        .contentShape(.rect.inset(by: -6))
-                        .gesture(gapDrag(total: total))
-                        .accessibilityLabel("Resize")
-                    agentPanel.frame(maxHeight: .infinity)
+                let h = max(geo.size.height, 1)
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        editor.frame(height: (h * sidePanelShare).rounded())
+                        Color.clear.frame(height: gap)
+                        agentPanel.frame(height: (h * sidePanelShare).rounded())
+                    }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()   // keep the glass shadows
             }
             .frame(width: sidebarWidth)
             .overlay(alignment: .leading) { slideHandle.offset(x: -margin - 6) }
@@ -274,38 +298,34 @@ struct StudioWorkspace: View {
             .padding(.top, topInset)
             .offset(x: sidebarOffset)
         }
+        .ignoresSafeArea(.container, edges: .trailing)   // to the screen edge, past `cameraStrip`
         .overlay(alignment: .trailing) {
             if sidebarOffset > 0 { slideHandle }   // pull it back from the right edge
         }
     }
 
-    /// Drawer and agent side by side along the bottom, under the tools.
+    /// Selected, drawer and agent along the bottom, under the tools, paging sideways.
     private var dock: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
-            Group {
-                if dockPaged {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: gap) {
-                            selectedCard.frame(width: dockPanelWidth, height: dockHeight).id(0)
-                            editor.frame(width: dockPanelWidth, height: dockHeight).id(1)
-                            agentPanel.frame(width: dockPanelWidth, height: dockHeight).id(2)
-                        }
-                        .scrollTargetLayout()
-                    }
-                    .scrollTargetBehavior(.viewAligned)
-                    .scrollPosition(id: $dockPage)
-                    .defaultScrollAnchor(.center)
-                    .contentMargins(.horizontal, (fullWidth - dockPanelWidth) / 2, for: .scrollContent)
-                    .scrollClipDisabled()
-                    .padding(.horizontal, -margin)
-                } else {
-                    HStack(spacing: gap) {
-                        editor.frame(maxWidth: .infinity).frame(height: dockHeight)
-                        agentPanel.frame(maxWidth: .infinity).frame(height: dockHeight)
-                    }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: gap) {
+                    selectedCard.frame(width: dockPanelWidth, height: dockHeight).id(0)
+                    editor.frame(width: dockPanelWidth, height: dockHeight).id(1)
+                    agentPanel.frame(width: dockPanelWidth, height: dockHeight).id(2)
                 }
+                .scrollTargetLayout()
             }
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $dockPage)
+            .defaultScrollAnchor(.center)
+            .contentMargins(.horizontal, (fullWidth - dockPanelWidth) / 2, for: .scrollContent)
+            .scrollClipDisabled()   // keep the glass shadows
+            // …but only above and below: panels scrolled off the sides stay clipped. Glass
+            // drawn past a scroll view's sides doesn't follow the studio's slide in and out
+            // (it stays put over the start page until the slide ends).
+            .clipShape(SidesClip())
+            .padding(.horizontal, -margin)
             .frame(height: dockHeight)
             .overlay(alignment: .top) { dockHandle.offset(y: -13) }
             .padding(margin)
@@ -317,33 +337,11 @@ struct StudioWorkspace: View {
         }
     }
 
-    /// On a narrow screen, the first page: the selected part with its exact position.
+    /// The first docked page: the selected parts (pictures, ⓘ, exact position).
     private var selectedCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Selected").font(.headline)
-                Spacer(minLength: 8)
-                if doc.selection != nil {
-                    Button("Clear") { doc.select(nil) }.font(.subheadline.weight(.medium)).foregroundStyle(palette.accent).buttonStyle(.plain)
-                }
-            }
-            .frame(minHeight: 36)
-            if let s = doc.selection, let c = doc.circuit.component(named: s) {
-                Text(c.displayPart).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                if let sp = c.supplierPart { Text("LCSC \(sp)").font(.caption.monospaced()).foregroundStyle(.secondary) }
-                NumberInputBar(doc: doc, vertical: true, bare: true)
-                Spacer(minLength: 0)
-            } else {
-                Spacer(minLength: 0)
-                Label("Tap a part on the board to select it.", systemImage: "hand.tap")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).multilineTextAlignment(.center)
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
+        SelectedPanel(doc: doc)
+            .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
+            .glassEffect(in: .rect(cornerRadius: Theme.panelRadius))
     }
 
     // MARK: Gestures
@@ -378,26 +376,6 @@ struct StudioWorkspace: View {
         dockStart = nil
     }
 
-    /// Up/down shares the height between drawer and agent; sideways slides the sidebar.
-    private func gapDrag(total: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .onChanged { v in
-                if gapAxis == nil { gapAxis = abs(v.translation.width) > abs(v.translation.height) ? .horizontal : .vertical }
-                if gapAxis == .vertical {
-                    let start = splitStart ?? split
-                    splitStart = start
-                    split = min(max(start + v.translation.height / total, 0.12), 0.88)
-                } else {
-                    slide = v.translation.width
-                }
-            }
-            .onEnded { v in
-                if gapAxis == .horizontal { settleSlide(v) }
-                gapAxis = nil
-                splitStart = nil
-            }
-    }
-
     private var slideHandle: some View {
         Color.clear
             .frame(width: 22).frame(maxHeight: .infinity)
@@ -419,12 +397,45 @@ struct StudioWorkspace: View {
     // MARK: Actions
 
     #if os(iOS)
-    private func keyboardChanged(_ n: Notification) {
-        guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-              let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
-        else { return }
-        let frame = window.convert(end, from: window.screen.coordinateSpace)
-        keyboardUp = frame.intersection(window.bounds).height > 150
+    /// The strip over the keyboard: a Done button on a light blur of what is behind it.
+    private var keyboardDone: some View {
+        HStack {
+            Spacer()
+            Button(action: dismissKeyboard) {
+                Label("Done", systemImage: "keyboard.chevron.compact.down")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16).frame(height: 40)
+            }
+            .tint(.primary)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .accessibilityLabel("Hide keyboard")
+        }
+        .padding(.horizontal, margin + cameraStrip)
+        .padding(.vertical, 6)
+        .background {
+            Rectangle().fill(.ultraThinMaterial)
+                .mask(LinearGradient(colors: [.clear, .black.opacity(0.8), .black], startPoint: .top, endPoint: .bottom))
+                .opacity(0.7)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        keyboardUp = false
+    }
+
+    private func keyboardMoved(_ n: Notification) {
+        guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        keyboardFrame = end
+        checkKeyboard()
+    }
+
+    /// Whether the last keyboard frame covers a real part of the screen as it is now.
+    private func checkKeyboard() {
+        let bounds = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds ?? .zero
+        let covered = keyboardFrame.intersection(bounds)
+        keyboardUp = !covered.isNull && covered.height > 120 && covered.width > bounds.width * 0.4
     }
     #endif
 
@@ -442,4 +453,29 @@ struct StudioWorkspace: View {
         if prompt.isEmpty { return }
         doc.agent.send(prompt)
     }
+}
+
+/// The grabbers' haptics: a firm tap when one is picked up, a tick when it reaches either end.
+@MainActor enum Haptics {
+    #if os(iOS)
+    private static let grabber = UIImpactFeedbackGenerator(style: .medium)
+    private static let stop = UIImpactFeedbackGenerator(style: .rigid)
+    static func grab() { grabber.impactOccurred() }
+    #else
+    static func grab() {}
+    #endif
+
+    /// `value` held between `lo` and `hi`; ticks once as it reaches either end.
+    static func clamp(_ value: Double, _ lo: Double, _ hi: Double, was: Double) -> Double {
+        let out = min(max(value, lo), hi)
+        #if os(iOS)
+        if out != value && was != out { stop.impactOccurred(intensity: 0.7) }
+        #endif
+        return out
+    }
+}
+
+/// Clips the sides only, leaving room above and below for shadows.
+private struct SidesClip: Shape {
+    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: 0, dy: -60)) }
 }

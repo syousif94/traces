@@ -6,7 +6,7 @@ import Observation
 @Observable @MainActor
 final class AgentSession {
     struct Item: Identifiable, Equatable {
-        enum Kind: Equatable { case user, text, tool, error }
+        enum Kind: Equatable { case user, text, thinking, tool, error }
         let id: String
         var kind: Kind
         var text: String
@@ -15,6 +15,13 @@ final class AgentSession {
         var chip: String = ""
         var running = false
         var ok = true
+        /// Tool calls: the full arguments (pretty JSON), what the tool returned, and a snapshot it rendered
+        /// (PNG; live only, not kept in the saved thread). Shown when the row is opened.
+        var input: String = ""
+        var result: String = ""
+        var image: Data? = nil
+        /// Thinking that is still streaming in.
+        var live = false
         /// The model call that produced this text (or, with no text, this step's first tool call).
         var usage: Usage? = nil
     }
@@ -46,10 +53,11 @@ final class AgentSession {
 
     func setProvider(_ p: String) {
         provider = p
+        AppSettings.shared.provider = p
         guard let doc = document else { return }
         var s = doc.project.settings()
         s.provider = p
-        s.model = p == "openrouter" ? AppSettings.shared.openRouterModel : AppSettings.shared.anthropicModel
+        s.model = AppSettings.shared.model(provider: p)
         try? doc.project.saveSettings(settings: s)
     }
 
@@ -106,6 +114,22 @@ final class AgentSession {
             total.cacheWrite += u.cacheWrite
             if let c = u.cost { total.cost = (total.cost ?? 0) + c }
             pendingUsage = u
+        case "thinking_delta":
+            let piece = ev["text"] as? String ?? ""
+            if let i = items.indices.last, items[i].kind == .thinking, items[i].live {
+                items[i].text += piece
+            } else if !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                items.append(Item(id: UUID().uuidString, kind: .thinking, text: piece, live: true))
+            }
+        case "thinking":
+            // The whole of one call's thinking: settles the live row, or (restoring a thread) adds it.
+            let t = ev["text"] as? String ?? ""
+            if let i = items.indices.last, items[i].kind == .thinking, items[i].live {
+                items[i].text = t
+                items[i].live = false
+            } else {
+                items.append(Item(id: UUID().uuidString, kind: .thinking, text: t))
+            }
         case "user":
             items.append(Item(id: UUID().uuidString, kind: .user, text: ev["text"] as? String ?? ""))
         case "text":
@@ -115,7 +139,8 @@ final class AgentSession {
             lastSummary = t
         case "tool_start":
             let id = ev["id"] as? String ?? UUID().uuidString
-            items.append(Item(id: id, kind: .tool, text: "", name: ev["name"] as? String ?? "", args: ev["args"] as? String ?? "", running: live, usage: pendingUsage))
+            items.append(Item(id: id, kind: .tool, text: "", name: ev["name"] as? String ?? "", args: ev["args"] as? String ?? "", running: live,
+                              input: ev["input"] as? String ?? "", usage: pendingUsage))
             pendingUsage = nil
         case "tool_end":
             let id = ev["id"] as? String ?? ""
@@ -123,18 +148,30 @@ final class AgentSession {
                 items[i].running = false
                 items[i].chip = ev["chip"] as? String ?? ""
                 items[i].ok = ev["ok"] as? Bool ?? true
+                items[i].result = ev["result"] as? String ?? ""
+                items[i].image = (ev["image"] as? String).flatMap { Data(base64Encoded: $0) }
             }
             if live, let doc = document {
                 doc.refreshPending()
                 doc.refreshFiles()
             }
         case "error":
+            endThinking()
             items.append(Item(id: UUID().uuidString, kind: .error, text: ev["message"] as? String ?? "error"))
         case "done":
+            endThinking()
             running = false
             if let s = ev["summary"] as? String, !s.isEmpty { lastSummary = s }
         default:
             break
+        }
+    }
+
+    /// A call that failed or was stopped leaves its thinking as it got.
+    private func endThinking() {
+        if let i = items.indices.last, items[i].kind == .thinking, items[i].live {
+            items[i].live = false
+            if items[i].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { items.remove(at: i) }
         }
     }
 
@@ -153,8 +190,10 @@ final class AgentSession {
         var lines: [String] = []
         lines.append("project: \(doc.name) (branch \(doc.branch))")
         lines.append("open file: \(doc.openFile)")
-        if let s = doc.selection, let c = doc.circuit.component(named: s) {
-            lines.append("selected: \(s) \(c.displayPart) at (\(fmt(Double(c.center.x))), \(fmt(Double(c.center.y)))) mm, rotation \(fmt(c.rotation))°, \(c.layer.rawValue)")
+        for s in doc.selected {
+            guard let c = doc.circuit.component(named: s) else { continue }
+            let lcsc = c.supplierPart.map { ", LCSC \($0)" } ?? ""
+            lines.append("selected: \(s) \(c.displayPart)\(lcsc) at (\(fmt(Double(c.center.x))), \(fmt(Double(c.center.y)))) mm, rotation \(fmt(c.rotation))°, \(c.layer.rawValue)")
         }
         lines.append("board: \(fmt(Double(doc.circuit.boardSize.width))) × \(fmt(Double(doc.circuit.boardSize.height))) mm, \(doc.circuit.components.count) components")
         let rc = doc.routedCounts

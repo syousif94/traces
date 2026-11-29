@@ -111,7 +111,15 @@ final class DocumentModel {
     }
     private var viewModeKey: String { "viewMode." + Thumbnails.key(for: url) }
     var tool: CanvasTool = .select
-    var selection: String?
+    /// The selected parts in the order they were picked. The last is the primary one: the position
+    /// fields, the context menu and the agent's context act on it.
+    var selected: [String] = []
+    var selection: String? {
+        get { selected.last }
+        set { selected = newValue.map { [$0] } ?? [] }
+    }
+    /// Taps add parts to the selection (and take them out) instead of replacing it.
+    var multiSelect = false
     var layerVisible: [PCBLayer: Bool] = Dictionary(uniqueKeysWithValues: PCBLayer.allCases.map { ($0, true) })
     var layerOpacity: [PCBLayer: Double] = Dictionary(uniqueKeysWithValues: PCBLayer.allCases.map { ($0, 1.0) })
     var placePart: PartToPlace = .generic(.resistor)
@@ -318,7 +326,7 @@ final class DocumentModel {
             circuitJSON = data
             circuit = model
             project.setCircuitJson(json: String(decoding: data, as: UTF8.self))
-            if let s = selection, model.component(named: s) == nil { selection = nil }
+            selected.removeAll { model.component(named: $0) == nil }
             scheduleThumbnail()
             await runDRC()
         }
@@ -410,9 +418,22 @@ final class DocumentModel {
 
     // MARK: Selection & placement
 
-    func select(_ name: String?, reveal: Bool = false) {
-        selection = name
-        if reveal, let name { revealInSource(name) }
+    /// Select a part (nil: nothing). With `adding` (shift- or ⌘-click) or Select multiple on, the part
+    /// joins the selection, or leaves it if it was in already, and tapping empty space keeps it.
+    func select(_ name: String?, reveal: Bool = false, adding: Bool = false) {
+        if adding || multiSelect {
+            guard let name else { return }
+            if let i = selected.firstIndex(of: name) { selected.remove(at: i) } else { selected.append(name) }
+        } else {
+            selection = name
+        }
+        if reveal, let name, selected.contains(name) { revealInSource(name) }
+    }
+
+    /// Make a selected part the primary one (the one the position fields edit).
+    func focusSelected(_ name: String) {
+        guard let i = selected.firstIndex(of: name) else { return }
+        selected.append(selected.remove(at: i))
     }
 
     func revealInSource(_ name: String) {

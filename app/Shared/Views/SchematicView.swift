@@ -169,7 +169,7 @@ struct SchematicView: View {
             Canvas { ctx, size in
                 var tt = t
                 tt.size = size
-                SchematicRenderer.draw(&ctx, model: doc.circuit, t: tt, selection: doc.selection, highlight: [])
+                SchematicRenderer.draw(&ctx, model: doc.circuit, t: tt, selection: doc.selection, highlight: Set(doc.selected))
             }
             .background(Palette.schematic.canvas)
             .contentShape(Rectangle())
@@ -186,7 +186,7 @@ struct SchematicView: View {
                 }
                 .onEnded { _ in zoomStart = nil })
             .onTapGesture(count: 2) { userMoved = false; fit(geo.size, animated: true) }
-            .onTapGesture { loc in doc.select(doc.circuit.schHitTest(t.toBoard(loc))?.name, reveal: true) }
+            .onTapGesture { loc in doc.select(doc.circuit.schHitTest(t.toBoard(loc))?.name, reveal: true, adding: addingModifier) }
             #if os(macOS)
             .modifier(ScrollZoom(t: $t) { userMoved = true })
             #endif

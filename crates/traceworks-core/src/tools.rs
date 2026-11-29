@@ -36,6 +36,8 @@ pub struct ToolDef {
 pub struct ToolOutput {
     pub text: String,
     pub image_png: Option<Vec<u8>>,
+    /// A PDF for the model to read (a datasheet): its bytes and a title.
+    pub document_pdf: Option<(Vec<u8>, String)>,
     pub is_error: bool,
     /// Short result for the UI chip ("0 errors", "+6 −1", "3 hits").
     pub chip: String,
@@ -47,10 +49,10 @@ pub struct ToolOutput {
 
 impl ToolOutput {
     fn ok(text: impl Into<String>, chip: impl Into<String>) -> Self {
-        ToolOutput { text: text.into(), image_png: None, is_error: false, chip: chip.into(), wrote: false, placement: false }
+        ToolOutput { text: text.into(), image_png: None, document_pdf: None, is_error: false, chip: chip.into(), wrote: false, placement: false }
     }
     fn err(text: impl Into<String>) -> Self {
-        ToolOutput { text: text.into(), image_png: None, is_error: true, chip: "error".into(), wrote: false, placement: false }
+        ToolOutput { text: text.into(), image_png: None, document_pdf: None, is_error: true, chip: "error".into(), wrote: false, placement: false }
     }
 }
 
@@ -91,7 +93,7 @@ pub fn registry() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_file",
-            description: "Create or overwrite a file on the agent branch with `content`.",
+            description: "Create or overwrite a file on the agent branch with `content` (the whole file). Keep each call under about 300 lines: write a long file as a first part here, then add the rest with edit_file.",
             schema: obj(json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]),
             class: Write,
         },
@@ -115,10 +117,19 @@ pub fn registry() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "search_parts",
-            description: "Search JLCPCB/LCSC parts. Returns MPN, LCSC id, package, stock and price.",
+            description: "Search JLCPCB/LCSC parts. Returns MPN, LCSC id, package, stock and price. Read a result's datasheet with read_datasheet.",
             schema: obj(
                 json!({"query": {"type": "string"}, "package": {"type": "string"}, "in_stock": {"type": "boolean"}}),
                 &["query"],
+            ),
+            class: Network,
+        },
+        ToolDef {
+            name: "read_datasheet",
+            description: "Fetch a part's datasheet PDF and attach it so you can read it (pinout, ratings, typical application, land pattern). Give `lcsc` (an LCSC id from search_parts or a part's supplierPartNumbers, e.g. C6186) or `url` (a PDF link, e.g. from part-notes.json). Long datasheets come 30 pages at a time: pass `pages` (e.g. \"1-10\" or \"3,7,12-15\") to read other pages. Returns the datasheet's URL, which you can put in part-notes.json.",
+            schema: obj(
+                json!({"lcsc": {"type": "string"}, "url": {"type": "string"}, "pages": {"type": "string", "description": "1-based pages, e.g. \"1-10\" or \"2,5,9-12\""}}),
+                &[],
             ),
             class: Network,
         },
@@ -224,11 +235,16 @@ fn run(project: &Project, host: &dyn EngineHost, name: &str, args: &Value, slug_
             ToolOutput::ok(body.join("\n"), format!("{} lines", end.saturating_sub(start) + 1))
         }
         "edit_file" | "create_file" | "delete_file" => {
-            let path = s(args, "path").ok_or(Invalid("path required".into()))?.trim_start_matches("./").to_string();
+            let path = s(args, "path")
+                .or_else(|| s(args, "file_path"))
+                .or_else(|| s(args, "filename"))
+                .ok_or_else(|| Invalid(missing_args(args, "path")))?
+                .trim_start_matches("./")
+                .to_string();
             let mut inner = project.lock();
             let old = project.read_as(&inner, &path, true);
             let new = match name {
-                "create_file" => Some(s(args, "content").ok_or(Invalid("content required".into()))?.to_string()),
+                "create_file" => Some(s(args, "content").ok_or_else(|| Invalid(missing_args(args, "content")))?.to_string()),
                 "delete_file" => None,
                 _ => {
                     let cur = old.clone().ok_or_else(|| Invalid(format!("no such file: {path}; use create_file")))?;
@@ -393,6 +409,7 @@ fn run(project: &Project, host: &dyn EngineHost, name: &str, args: &Value, slug_
             let n = parts.len();
             ToolOutput::ok(serde_json::to_string_pretty(&parts)?, format!("{n} hit{}", if n == 1 { "" } else { "s" }))
         }
+        "read_datasheet" => read_datasheet(args)?,
         "search_registry" => {
             let q = s(args, "query").unwrap_or("");
             let v: Value = http_agent()
@@ -413,6 +430,136 @@ fn run(project: &Project, host: &dyn EngineHost, name: &str, args: &Value, slug_
         }
         _ => ToolOutput::err(format!("unknown tool {name}")),
     })
+}
+
+/// The error for a call missing `key`, naming the keys it did have so the model can see what went wrong.
+fn missing_args(args: &Value, key: &str) -> String {
+    let keys: Vec<&str> = args.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    if keys.is_empty() {
+        format!("`{key}` required, but this call had no arguments at all; if the reply ran out of room, write less per call (a long file: create it in parts, adding to it with edit_file)")
+    } else {
+        format!("`{key}` required; this call gave {}", keys.join(", "))
+    }
+}
+
+/// The datasheet PDF link LCSC lists for a part (`C6186`).
+fn lcsc_datasheet_url(lcsc: &str) -> crate::Result<String> {
+    let code = lcsc.trim().to_uppercase();
+    let code = if code.starts_with('C') { code } else { format!("C{code}") };
+    let v: Value = http_agent()
+        .get("https://wmsc.lcsc.com/ftps/wm/product/detail")
+        .query("productCode", &code)
+        .call()
+        .map_err(|e| crate::CoreError::Network(e.to_string()))?
+        .into_json()?;
+    v["result"]["pdfUrl"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| crate::CoreError::Invalid(format!("LCSC lists no datasheet for {code}")))
+}
+
+const DATASHEET_MAX_BYTES: u64 = 25 * 1024 * 1024;
+const DATASHEET_PAGES: usize = 30;
+
+fn read_datasheet(args: &Value) -> crate::Result<ToolOutput> {
+    use crate::CoreError::{Invalid, Network};
+    let (url, title) = match (s(args, "url").filter(|u| !u.trim().is_empty()), s(args, "lcsc").filter(|l| !l.trim().is_empty())) {
+        (Some(u), lcsc) => (u.trim().to_string(), lcsc.map(str::to_string).unwrap_or_else(|| "datasheet".into())),
+        (None, Some(l)) => (lcsc_datasheet_url(l)?, l.trim().to_uppercase()),
+        (None, None) => return Ok(ToolOutput::err("give `lcsc` (e.g. C6186) or `url`")),
+    };
+    let r = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(60))
+        .user_agent("Mozilla/5.0 (traces)")
+        .build()
+        .get(&url)
+        .call()
+        .map_err(|e| Network(format!("could not fetch {url}: {e}")))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), DATASHEET_MAX_BYTES + 1), &mut bytes)?;
+    if bytes.len() as u64 > DATASHEET_MAX_BYTES {
+        return Ok(ToolOutput::err(format!("{url} is over 25 MB; too big to attach")));
+    }
+    if !bytes.starts_with(b"%PDF") {
+        return Ok(ToolOutput::err(format!("{url} is not a PDF (it may be a web page that links one)")));
+    }
+    let (pdf, note) = pick_pages(&bytes, s(args, "pages")).map_err(Invalid)?;
+    let kb = pdf.len() / 1024;
+    let mut o = ToolOutput::ok(format!("Datasheet attached ({note}, {kb} KB). URL: {url}"), note.clone());
+    o.document_pdf = Some((pdf, title));
+    Ok(o)
+}
+
+/// Parse "1-10" / "2,5,9-12" into sorted 1-based page numbers within 1...count.
+fn parse_pages(spec: &str, count: usize) -> Result<Vec<u32>, String> {
+    let mut out = std::collections::BTreeSet::new();
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => (a.trim(), b.trim()),
+            None => (part, part),
+        };
+        let a: usize = a.parse().map_err(|_| format!("bad page range \"{part}\""))?;
+        let b: usize = if b.is_empty() { count } else { b.parse().map_err(|_| format!("bad page range \"{part}\""))? };
+        for p in a.max(1)..=b.min(count) {
+            out.insert(p as u32);
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("no pages in \"{spec}\" (the datasheet has {count})"));
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// The pages to send: those asked for, else the first 30. Returns the PDF and a note ("pages 1–30 of 72").
+fn pick_pages(bytes: &[u8], spec: Option<&str>) -> Result<(Vec<u8>, String), String> {
+    let Ok(mut doc) = lopdf::Document::load_mem(bytes) else {
+        // Unreadable here (encrypted, unusual): send it whole and let the model's reader try.
+        return Ok((bytes.to_vec(), "whole PDF".into()));
+    };
+    let count = doc.get_pages().len();
+    let keep: Vec<u32> = match spec.filter(|s| !s.trim().is_empty()) {
+        Some(sp) => parse_pages(sp, count)?,
+        None => (1..=count.min(DATASHEET_PAGES) as u32).collect(),
+    };
+    if keep.len() > DATASHEET_PAGES {
+        return Err(format!("ask for at most {DATASHEET_PAGES} pages at a time (the datasheet has {count})"));
+    }
+    let note = if keep.len() == count {
+        format!("{count} page{}", if count == 1 { "" } else { "s" })
+    } else if keep.len() == 1 {
+        format!("page {} of {count}", keep[0])
+    } else if keep.windows(2).all(|w| w[1] == w[0] + 1) {
+        format!("pages {}–{} of {count}", keep[0], keep[keep.len() - 1])
+    } else {
+        format!("{} pages of {count}", keep.len())
+    };
+    if keep.len() == count {
+        return Ok((bytes.to_vec(), note));
+    }
+    let drop: Vec<u32> = (1..=count as u32).filter(|p| !keep.contains(p)).collect();
+    doc.delete_pages(&drop);
+    doc.prune_objects();
+    let mut out = Vec::new();
+    doc.save_to(&mut out).map_err(|e| format!("could not cut the PDF to those pages: {e}"))?;
+    Ok((out, note))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn page_specs() {
+        assert_eq!(parse_pages("1-3, 7", 10).unwrap(), vec![1, 2, 3, 7]);
+        assert_eq!(parse_pages("9-", 10).unwrap(), vec![9, 10]);
+        assert_eq!(parse_pages("8-20", 10).unwrap(), vec![8, 9, 10]);
+        assert!(parse_pages("40", 10).is_err());
+    }
+    #[test]
+    fn missing_path_names_the_keys() {
+        assert!(missing_args(&json!({}), "path").contains("no arguments"));
+        assert!(missing_args(&json!({"content": "x"}), "path").contains("content"));
+    }
 }
 
 /// The registry as JSON for UIs and MCP: `[{name, description, input_schema, class}]`.
