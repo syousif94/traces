@@ -34,6 +34,12 @@ struct AgentPanel: View {
                     }
                     .padding(16)
                 }
+                #if os(iOS)
+                // A tap on the messages puts the keyboard away (taps on rows still work).
+                .simultaneousGesture(TapGesture().onEnded {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                })
+                #endif
                 .onChange(of: session.items.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 // Streaming thinking grows the last row: keep it in view.
                 .onChange(of: session.items.last?.live == true ? session.items.last?.text.count : nil) { _, _ in
