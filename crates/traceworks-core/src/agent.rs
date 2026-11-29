@@ -70,17 +70,34 @@ fn threads_dir(project: &Project) -> std::path::PathBuf {
     std::path::Path::new(&project.root_path()).join(".traceworks/threads")
 }
 
-fn load_latest_thread(project: &Project) -> Option<Thread> {
-    let dir = threads_dir(project);
-    let mut files: Vec<_> = std::fs::read_dir(&dir).ok()?.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).collect();
-    files.sort_by_key(|e| e.file_name());
-    let last = files.pop()?;
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(last.path()).ok()?).ok()?;
+/// The saved threads, most recently changed last: (path, modified seconds).
+fn thread_files(project: &Project) -> Vec<(std::path::PathBuf, u64)> {
+    let Ok(rd) = std::fs::read_dir(threads_dir(project)) else { return vec![] };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .map(|p| {
+            let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+            let secs = m.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            (p, secs)
+        })
+        .collect();
+    files.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    files
+}
+
+fn load_thread(path: &std::path::Path) -> Option<Thread> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     Some(Thread {
         id: v["id"].as_str()?.to_string(),
         messages: v["messages"].as_array().cloned().unwrap_or_default(),
         ui: v["ui"].as_array().cloned().unwrap_or_default(),
     })
+}
+
+fn load_latest_thread(project: &Project) -> Option<Thread> {
+    load_thread(&thread_files(project).pop()?.0)
 }
 
 fn new_thread() -> Thread {
@@ -110,6 +127,36 @@ impl Agent {
 
     pub fn start_new_thread(&self) {
         *self.thread.lock().unwrap() = new_thread();
+    }
+
+    /// The saved threads, newest first, as JSON: `[{"id", "title", "updated", "cost"?}]` (`updated`:
+    /// seconds since 1970; `title`: the first message; `cost`: the sum of the costs the server reported).
+    pub fn threads_json(&self) -> String {
+        let list: Vec<Value> = thread_files(&self.project)
+            .into_iter()
+            .rev()
+            .filter_map(|(path, updated)| {
+                let th = load_thread(&path)?;
+                let first = th.ui.iter().find(|e| e["type"] == "user")?["text"].as_str()?.trim().to_string();
+                let costs: Vec<f64> = th.ui.iter().filter(|e| e["type"] == "usage").filter_map(|e| e["cost"].as_f64()).collect();
+                let mut v = json!({"id": th.id, "title": cut_line(&first, 80), "updated": updated});
+                if !costs.is_empty() {
+                    v["cost"] = json!(costs.iter().sum::<f64>());
+                }
+                Some(v)
+            })
+            .collect();
+        serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Make a saved thread the current one (later turns continue it). Returns its panel history, or
+    /// nothing when there is no such thread.
+    pub fn open_thread(&self, id: String) -> Option<String> {
+        let path = threads_dir(&self.project).join(format!("{id}.json"));
+        let th = load_thread(&path)?;
+        let ui = serde_json::to_string(&th.ui).unwrap_or_else(|_| "[]".into());
+        *self.thread.lock().unwrap() = th;
+        Some(ui)
     }
 
     pub fn cancel(&self) {
@@ -304,6 +351,15 @@ fn drop_documents(messages: &mut [Value]) {
             }
         }
     }
+}
+
+/// The first line of `text`, at most `max` characters (with an ellipsis when cut).
+fn cut_line(text: &str, max: usize) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= max && !text.trim().contains('\n') {
+        return line.to_string();
+    }
+    format!("{}…", line.chars().take(max).collect::<String>().trim_end())
 }
 
 /// At most `max` characters of `text`, with a note of how much was left out.

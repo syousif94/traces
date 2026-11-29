@@ -26,7 +26,17 @@ final class AgentSession {
         var usage: Usage? = nil
     }
 
+    /// A saved thread, for the history menu.
+    struct Chat: Identifiable, Hashable {
+        let id: String
+        let title: String
+        let updated: Date
+        var cost: Double?
+    }
+
     private weak var document: DocumentModel?
+    /// Saved threads of this project, newest first (refreshed when the history menu opens and after each turn).
+    private(set) var chats: [Chat] = []
     private var agent: Agent?
     var items: [Item] = []
     var running = false
@@ -47,6 +57,7 @@ final class AgentSession {
         let a = Agent(project: document.project, config: AppSettings.shared.modelConfig(provider: provider))
         agent = a
         restore(from: a.uiEventsJson())
+        refreshChats()
     }
 
     var modelLabel: String { AppSettings.shared.label(provider: provider) }
@@ -70,9 +81,33 @@ final class AgentSession {
 
     func newThread() {
         agent?.startNewThread()
+        clear()
+        refreshChats()
+    }
+
+    private func clear() {
         items = []
         total = Usage()
         pendingUsage = nil
+        lastSummary = ""
+        lastRequest = ""
+    }
+
+    func refreshChats() {
+        guard let json = agent?.threadsJson(),
+              let arr = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else { return }
+        chats = arr.compactMap { d in
+            guard let id = d["id"] as? String, let title = d["title"] as? String else { return nil }
+            let updated = Date(timeIntervalSince1970: (d["updated"] as? NSNumber)?.doubleValue ?? 0)
+            return Chat(id: id, title: title, updated: updated, cost: (d["cost"] as? NSNumber)?.doubleValue)
+        }
+    }
+
+    /// Continue a saved thread.
+    func open(_ chat: Chat) {
+        guard !running, let json = agent?.openThread(id: chat.id) else { return }
+        clear()
+        restore(from: json)
     }
 
     func cancel() { agent?.cancel() }
@@ -97,6 +132,7 @@ final class AgentSession {
             _ = try? agent.runTurn(message: text, context: context, host: host, listener: listener)
             await MainActor.run { [weak self] in
                 self?.running = false
+                self?.refreshChats()
                 self?.document?.refreshGit()
                 self?.document?.refreshFiles()
             }

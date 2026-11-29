@@ -37,8 +37,6 @@ struct StudioWorkspace: View {
     #endif
     /// A drag on the bar is resizing the panels (vertical) rather than scrolling it.
     @State private var barAxis: Axis?
-    /// A finger is held on the bar reading names: its drag doesn't move the panels.
-    @State private var barScrubbing = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var hSize
     private var compact: Bool { hSize == .compact }
@@ -211,8 +209,7 @@ struct StudioWorkspace: View {
                 if doc.tool == .place && doc.viewMode == .pcb { PlacingChip(doc: doc).frame(maxWidth: .infinity) }
                 HStack(spacing: gap) {
                     StudioBar(doc: doc, short: narrow, blocked: barAxis == .vertical,
-                              back: onClose, addPart: openLibrary, ask: ask,
-                              scrubbing: { barScrubbing = $0 })
+                              back: onClose, addPart: openLibrary, ask: ask)
                         .fixedSize(horizontal: false, vertical: true)
                     if sidebarAway && buttonBesideBar {
                         panelsButton.transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -241,7 +238,6 @@ struct StudioWorkspace: View {
     private var barDrag: some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
             .onChanged { v in
-                if barAxis == nil && barScrubbing { barAxis = .horizontal }
                 if barAxis == nil { barAxis = abs(v.translation.height) > abs(v.translation.width) ? .vertical : .horizontal }
                 if barAxis == .vertical && docked { dockResize(v) }
             }

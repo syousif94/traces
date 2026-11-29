@@ -44,8 +44,8 @@ struct LiveView: View {
 /// layers and design-rule status, in groups with dividers. It scrolls sideways when it doesn't fit,
 /// and reports the width it wants so the studio can move the panels button (`PanelsButton`) above it.
 /// Dragging it up or down resizes or hides the panels (the studio does that); `blocked` is set while
-/// it does, so the tool under the finger doesn't run on release. Hold a finger on it and slide to
-/// read each control's name (`ToolScrub`, as in Nurby).
+/// it does, so the tool under the finger doesn't run on release. Touch it to see the icon and name of
+/// the control under the finger, slide to read the others (`ToolScrub`, as in Nurby).
 struct StudioBar: View {
     @Environment(\.palette) private var palette
     @Bindable var doc: DocumentModel
@@ -64,17 +64,18 @@ struct StudioBar: View {
     private let barLayers: [PCBLayer] = [.topCopper, .bottomCopper, .silk, .ratsnest]
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
                     item("All projects", "chevron.left", weight: .semibold, action: back)
-                        .scrubItem("back", name: "All projects", in: scrub, run: back)
+                        .scrubItem("back", name: "All projects", symbol: "chevron.left", in: scrub, run: back)
                     divider
                     switcher
                     if !tools.isEmpty {
                         divider
                         ForEach(tools, id: \.name) { t in
                             item(t.name, t.symbol, active: t.active, action: t.run)
-                                .scrubItem("tool." + t.name, name: t.name, in: scrub, run: t.run)
+                                .scrubItem("tool." + t.name, name: t.name, symbol: t.symbol, in: scrub, run: t.run)
                         }
                     }
                     if doc.viewMode == .pcb {
@@ -87,6 +88,8 @@ struct StudioBar: View {
                 .padding(.horizontal, 6)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth($0) }
         }
+        .onAppear { scrub.reveal = { id, anchor in withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: anchor) } } }
+        }
         .scrollDisabled(scrub.scrubbing)
         .scrollClipDisabled()
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -94,10 +97,10 @@ struct StudioBar: View {
         // Clip to the capsule, but leave room above it for a pressed button's name.
         .mask {
             VStack(spacing: 0) {
-                Rectangle().frame(height: 60)
+                Rectangle().frame(height: 120)
                 Capsule()
             }
-            .padding(.top, -60)
+            .padding(.top, -120)
         }
         .glassEffect(in: .capsule)
         .toolScrubber(scrub)
@@ -166,7 +169,7 @@ struct StudioBar: View {
         }
         .buttonStyle(OpButtonStyle(name: "\(on ? "Hide" : "Show") \(l.rawValue.lowercased())"))
         .accessibilityLabel("\(l.rawValue): \(on ? "shown" : "hidden")")
-        .scrubItem("layer." + l.rawValue, name: "\(on ? "Hide" : "Show") \(l.rawValue.lowercased())", in: scrub, run: flip)
+        .scrubItem("layer." + l.rawValue, name: "\(on ? "Hide" : "Show") \(l.rawValue.lowercased())", symbol: on ? "circle.fill" : "circle", in: scrub, run: flip)
     }
 
     private var drc: some View {
@@ -180,7 +183,7 @@ struct StudioBar: View {
         }
         .buttonStyle(OpButtonStyle(name: "Design rules"))
         .accessibilityLabel("Design rule check: \(doc.drcErrors) errors, \(doc.drcWarnings) warnings")
-        .scrubItem("drc", name: "Design rules", in: scrub) { doc.showDRC = true }
+        .scrubItem("drc", name: "Design rules", symbol: "checkmark.shield", in: scrub) { doc.showDRC = true }
     }
 
     private var drcColor: Color {
@@ -295,88 +298,154 @@ struct OpButtonStyle: ButtonStyle {
 // MARK: Scrubbing a bar
 
 extension EnvironmentValues {
-    /// A finger is held on a tool bar and slides across it (`toolScrubber`).
+    /// A finger is on a tool bar (`toolScrubber`): the bar shows the control under it itself.
     @Entry var toolScrubbing = false
 }
 
-/// Hold on a bar to see the name of the control under the finger, slide across to read the others
-/// (a tick as each comes under the finger), lift to use the one you're on. Each control reports
-/// where it is with `scrubItem`. Ported from Nurby's OperationsBar; keep the two in step.
+/// Touch a tool bar to see the icon and name of the control under the finger right above it, slide
+/// across to read the others (a tick as each comes under the finger; a bar that scrolls follows the
+/// finger at its ends), lift to use the one you're on. Lifting off the bar, or moving up or down (the
+/// panels' resize), uses nothing. Each control reports where it is with `scrubItem`. Ported from
+/// Nurby's OperationsBar; keep the two in step.
 @MainActor @Observable
 final class ToolScrub {
-    struct Item { var name: String; var frame: CGRect; var run: () -> Void }
+    struct Item { var name: String; var symbol: String?; var frame: CGRect; var run: () -> Void }
     var items: [String: Item] = [:]
-    /// The control under the held finger.
+    /// The control under the finger.
     var active: String?
     var scrubbing = false
-    /// The bar's buttons check this: lifting a held finger runs the control once, through the bar.
+    /// The bar's frame (global), set by the scrubber.
+    var bar: CGRect = .zero
+    /// Scroll a control into view (a bar in a scroll view sets this).
+    @ObservationIgnored var reveal: ((String, UnitPoint) -> Void)?
+    /// The bar's buttons check this: lifting the finger runs the control once, through the bar.
     var blocksTaps: Bool { scrubbing }
 
+    /// The control under `p`: nearest along the bar among those showing, so the gaps between
+    /// controls and a finger just above the bar still count.
     func item(at p: CGPoint) -> String? {
-        // Nearest along the bar, so the gaps between controls and a finger off the edge still count.
-        items.filter { $0.value.frame.insetBy(dx: -6, dy: -40).contains(p) }
+        guard p.x >= bar.minX - 4, p.x <= bar.maxX + 4, p.y >= bar.minY - 50, p.y <= bar.maxY + 30 else { return nil }
+        return items.filter { $0.value.frame.midX >= bar.minX && $0.value.frame.midX <= bar.maxX }
             .min { abs($0.value.frame.midX - p.x) < abs($1.value.frame.midX - p.x) }?.key
+    }
+
+    /// At either end of a bar that scrolls, the next control past that end.
+    func hidden(beyond p: CGPoint) -> (String, UnitPoint)? {
+        if p.x > bar.maxX - 30 {
+            return items.filter { $0.value.frame.midX > bar.maxX }.min { $0.value.frame.minX < $1.value.frame.minX }.map { ($0.key, .trailing) }
+        }
+        if p.x < bar.minX + 30 {
+            return items.filter { $0.value.frame.midX < bar.minX }.max { $0.value.frame.maxX < $1.value.frame.maxX }.map { ($0.key, .leading) }
+        }
+        return nil
     }
 }
 
 extension View {
-    /// A control in a scrubbable bar: its name, where it is, and what lifting on it does.
-    func scrubItem(_ id: String, name: String, in scrub: ToolScrub, run: @escaping () -> Void) -> some View {
-        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scrub.items[id] = .init(name: name, frame: $0, run: run) }
+    /// A control in a scrubbable bar: its name and icon, where it is, and what lifting on it does.
+    func scrubItem(_ id: String, name: String, symbol: String? = nil, in scrub: ToolScrub, run: @escaping () -> Void) -> some View {
+        self.id(id)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scrub.items[id] = .init(name: name, symbol: symbol, frame: $0, run: run) }
             .onChange(of: name) { _, n in scrub.items[id]?.name = n }
+            .onChange(of: symbol) { _, s in scrub.items[id]?.symbol = s }
             .onDisappear { scrub.items[id] = nil }
     }
 
-    /// Hold anywhere on the bar to scrub it (see `ToolScrub`).
+    /// Touch anywhere on the bar to scrub it (see `ToolScrub`).
     func toolScrubber(_ scrub: ToolScrub) -> some View { modifier(ToolScrubber(scrub: scrub)) }
 }
 
 private struct ToolScrubber: ViewModifier {
     let scrub: ToolScrub
-    @State private var bar: CGRect = .zero
+    /// Down on the bar; resets by itself if the touch is taken away (the system ends it without `onEnded`).
+    @GestureState private var down = false
+    /// Up/down movement: the panels are being resized, so nothing runs.
+    @State private var cancelled = false
+    @State private var lastReveal: String?
+    /// How far the finger has gone: a touch the scroll view takes away before it moves is still a tap.
+    @State private var moved: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
             .environment(\.toolScrubbing, scrub.scrubbing)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bar = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scrub.bar = $0 }
             .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.35)
-                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
-                    .onChanged { value in
-                        guard case .second(true, let drag) = value else { return }
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .updating($down) { _, state, _ in state = true }
+                    .onChanged { v in
                         if !scrub.scrubbing {
                             scrub.scrubbing = true
+                            cancelled = false
                             #if os(iOS)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
                             #endif
                         }
-                        guard let drag else { return }
-                        let id = scrub.item(at: drag.location)
+                        if cancelled { return }
+                        let t = v.translation
+                        moved = max(moved, hypot(t.width, t.height))
+                        if abs(t.height) > 28 && abs(t.height) > abs(t.width) {
+                            cancelled = true
+                            scrub.active = nil
+                            return
+                        }
+                        let id = scrub.item(at: v.location)
                         #if os(iOS)
-                        if id != scrub.active, id != nil { UISelectionFeedbackGenerator().selectionChanged() }
+                        if id != scrub.active, id != nil, scrub.active != nil { UISelectionFeedbackGenerator().selectionChanged() }
                         #endif
                         scrub.active = id
+                        if let (next, anchor) = scrub.hidden(beyond: v.location), next != lastReveal {
+                            lastReveal = next
+                            scrub.reveal?(next, anchor)
+                        }
                     }
                     .onEnded { _ in
-                        if let id = scrub.active { scrub.items[id]?.run() }
-                        scrub.active = nil
-                        // Still "scrubbing" for a moment, so the button the finger lifted from
-                        // doesn't run a second time.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { scrub.scrubbing = false }
+                        if !cancelled, let id = scrub.active { scrub.items[id]?.run() }
+                        finish()
                     }
             )
+            .onChange(of: down) { _, d in
+                guard !d, scrub.scrubbing else { return }
+                // Taken away without `onEnded` (the bar's scroll view claimed a quick tap): run it if the finger hardly moved.
+                if !cancelled, moved < 10, let id = scrub.active { scrub.items[id]?.run() }
+                finish()
+            }
             .overlay(alignment: .topLeading) {
                 if let id = scrub.active, let item = scrub.items[id] {
-                    Text(item.name).font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .glassEffect(in: .capsule)
-                        .fixedSize()
-                        .frame(width: 0, height: 0)   // centred on the point below
-                        .offset(x: item.frame.midX - bar.minX, y: -22)
+                    ToolPreview(item: item)
+                        .frame(width: 0, height: 0, alignment: .bottom)   // its bottom centre on the point below
+                        .offset(x: item.frame.midX - scrub.bar.minX, y: -6)
                         .allowsHitTesting(false)
-                        .animation(.snappy(duration: 0.15), value: id)
+                        .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
+                        .animation(.snappy(duration: 0.12), value: id)
                 }
             }
+            .animation(.snappy(duration: 0.15), value: scrub.active == nil)
+    }
+
+    private func finish() {
+        scrub.active = nil
+        moved = 0
+        lastReveal = nil
+        // Still "scrubbing" for a moment, so the button the finger lifted from doesn't run a second time.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { scrub.scrubbing = false }
+    }
+}
+
+/// The pressed control, enlarged above the bar: its icon over its name.
+private struct ToolPreview: View {
+    let item: ToolScrub.Item
+    var body: some View {
+        VStack(spacing: 4) {
+            if let symbol = item.symbol {
+                Image(systemName: symbol).font(.system(size: 26, weight: .medium))
+                    .frame(height: 32)
+            }
+            Text(item.name).font(.footnote.weight(.semibold)).multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(minWidth: 64)
+        .glassEffect(in: .rect(cornerRadius: 18))
+        .fixedSize()
     }
 }
 

@@ -52,41 +52,27 @@ struct AgentPanel: View {
         .sheet(isPresented: $showDiff) { ReviewDiffSheet(doc: doc) }
     }
 
+    /// Just the chat controls, as in Nurby: new chat (and the cost) on the left, history and
+    /// settings on the right. The model is chosen in the message box.
     private var header: some View {
-        HStack(spacing: 8) {
-            Text("Agent").font(.headline)
+        HStack(spacing: 10) {
+            Button { session.newThread() } label: { HeaderIcon(symbol: "square.and.pencil") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New chat")
+                .disabled(session.items.isEmpty || session.running)
             if session.total.promptTokens > 0 { threadCost }
-            Spacer()
+            Spacer(minLength: 4)
             Menu {
-                Picker("Model", selection: Binding(get: { session.provider }, set: { session.setProvider($0) })) {
-                    Text("Claude (Anthropic API)").tag("anthropic")
-                    Text("OpenRouter").tag("openrouter")
+                let others = session.chats
+                if others.isEmpty { Text("No saved chats yet") }
+                ForEach(others.prefix(12)) { c in
+                    Button { session.open(c) } label: { Text(c.title); Text(subtitle(c)) }
                 }
-                if session.provider == "anthropic" {
-                    Section("Claude model") {
-                        ForEach(Price.claudeModels, id: \.id) { m in
-                            Button { AppSettings.shared.anthropicModel = m.id } label: {
-                                if AppSettings.shared.anthropicModel == m.id { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
-                                if let p = Price.claude(m.id) { Text(p.label) }
-                            }
-                        }
-                    }
-                } else {
-                    let settings = AppSettings.shared
-                    let recent = settings.recentOpenRouterModels
-                    let suggested = OpenRouter.suggested(settings.openRouterModels).filter { !recent.contains($0) }
-                    if !recent.isEmpty { Section("Recent") { ForEach(recent, id: \.self) { openRouterButton($0) } } }
-                    if !suggested.isEmpty { Section("Suggested") { ForEach(suggested, id: \.self) { openRouterButton($0) } } }
-                    if let openSettings { Button("All models…", systemImage: "list.bullet", action: openSettings) }
-                }
-                Button("New thread", systemImage: "square.and.pencil") { session.newThread() }
-            } label: {
-                Text(session.modelLabel).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .background(.primary.opacity(0.07), in: .capsule)
-            }
+            } label: { HeaderIcon(symbol: "clock.arrow.circlepath") }
             .menuStyle(.button).buttonStyle(.plain).fixedSize()
-            .task { await AppSettings.shared.loadOpenRouterModels() }
+            .disabled(session.running)
+            .accessibilityLabel("Chat history")
+            .onAppear { session.refreshChats() }
             if let openSettings {
                 Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.buttonStyle(.plain).accessibilityLabel("Settings")
             }
@@ -94,7 +80,53 @@ struct AgentPanel: View {
                 Button(action: onClose) { HeaderIcon(symbol: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close agent")
             }
         }
-        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
+        .tint(.primary)
+        .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4)
+    }
+
+    private func subtitle(_ c: AgentSession.Chat) -> String {
+        let when = c.updated.formatted(.relative(presentation: .named))
+        return when + (c.cost.map { " · " + Usage.dollars($0) } ?? "")
+    }
+
+    /// Provider and model, in the message box (as Nurby's composer has it).
+    private var modelMenu: some View {
+        Menu {
+            if session.provider == "anthropic" {
+                Section("Claude model") {
+                    ForEach(Price.claudeModels, id: \.id) { m in
+                        Button { AppSettings.shared.anthropicModel = m.id } label: {
+                            if AppSettings.shared.anthropicModel == m.id { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
+                            if let p = Price.claude(m.id) { Text(p.label) }
+                        }
+                    }
+                }
+            } else {
+                let settings = AppSettings.shared
+                let recent = settings.recentOpenRouterModels
+                let suggested = OpenRouter.suggested(settings.openRouterModels).filter { !recent.contains($0) }
+                if !recent.isEmpty { Section("Recent") { ForEach(recent, id: \.self) { openRouterButton($0) } } }
+                if !suggested.isEmpty { Section("Suggested") { ForEach(suggested, id: \.self) { openRouterButton($0) } } }
+            }
+            Divider()
+            Picker("Provider", selection: Binding(get: { session.provider }, set: { session.setProvider($0) })) {
+                Text("Claude (Anthropic API)").tag("anthropic")
+                Text("OpenRouter").tag("openrouter")
+            }
+            .pickerStyle(.menu)
+            if let openSettings { Button("All models…", systemImage: "list.bullet", action: openSettings) }
+        } label: {
+            HStack(spacing: 4) {
+                Text(session.modelLabel).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.footnote.weight(.medium)).foregroundStyle(.primary)
+            .padding(.horizontal, 12).frame(height: 32)
+            .background(.primary.opacity(0.08), in: .capsule)
+        }
+        .menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .accessibilityLabel("Model")
+        .task { await AppSettings.shared.loadOpenRouterModels() }
     }
 
     /// The running cost of this thread; tap for the token breakdown.
@@ -105,7 +137,7 @@ struct AgentPanel: View {
             Text("\(Usage.tokens(t.input)) input · \(Usage.tokens(t.output)) output")
             Text("\(Usage.tokens(t.cacheRead)) cache read · \(Usage.tokens(t.cacheWrite)) cache write")
         } label: {
-            Text(t.cost.map(Usage.dollars) ?? "\(Usage.tokens(t.promptTokens + t.output)) tok")
+            Label(t.cost.map(Usage.dollars) ?? "\(Usage.tokens(t.promptTokens + t.output)) tokens", systemImage: "dollarsign.circle")
                 .font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(.secondary)
                 .padding(.horizontal, 10).frame(height: 28)
                 .background(.primary.opacity(0.07), in: .capsule)
@@ -393,28 +425,35 @@ struct AgentPanel: View {
         Button("Discard") { Task { await doc.discardAgentChange() } }.buttonStyle(PillButtonStyle(kind: .secondary))
     }
 
+    /// The message box, laid out like Nurby's composer: the text on top, the model menu and the
+    /// mic / send / stop buttons under it.
     private var input: some View {
-        HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             TextField(speech.listening ? "Listening…" : (doc.pendingChange != nil ? "Ask for a follow-up…" : "Ask or hold to talk…"), text: Binding(get: { session.draft }, set: { session.draft = $0 }), axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...5)
+                .padding(.horizontal, 10).padding(.top, 6)
                 .onSubmit { session.send() }
                 .disabled(session.running)
-            if pendingSend != nil {
-                Button("Cancel") { pendingSend?.cancel(); pendingSend = nil }.font(.callout).buttonStyle(.plain).foregroundStyle(palette.accent)
-            }
-            micButton
-            if session.running {
-                Button { session.cancel() } label: { Image(systemName: "stop.fill").frame(width: 44, height: 44) }
-                    .buttonStyle(.plain).background(Color.primary.opacity(0.07), in: .circle)
-                    .accessibilityLabel("Stop the agent")
-            } else if !session.draft.isEmpty {
-                Button { session.send() } label: { Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).frame(width: 44, height: 44) }
-                    .buttonStyle(.plain).foregroundStyle(Theme.onAccent)
-                    .background(palette.accent, in: .circle)
-                    .accessibilityLabel("Send")
+            HStack(spacing: 8) {
+                modelMenu
+                Spacer(minLength: 0)
+                if pendingSend != nil {
+                    Button("Cancel") { pendingSend?.cancel(); pendingSend = nil }.font(.callout).buttonStyle(.plain).foregroundStyle(palette.accent)
+                }
+                micButton
+                if session.running {
+                    Button { session.cancel() } label: { Image(systemName: "stop.fill").frame(width: 40, height: 40) }
+                        .buttonStyle(.plain).background(Color.primary.opacity(0.07), in: .circle)
+                        .accessibilityLabel("Stop the agent")
+                } else if !session.draft.isEmpty {
+                    Button { session.send() } label: { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).frame(width: 40, height: 40) }
+                        .buttonStyle(.plain).foregroundStyle(Theme.onAccent)
+                        .background(palette.accent, in: .circle)
+                        .accessibilityLabel("Send")
+                }
             }
         }
-        .padding(.leading, 16).padding(.trailing, 6).padding(.vertical, 6)
+        .padding(8)
         .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(12)
         .padding(.trailing, cameraClearance)
@@ -425,7 +464,7 @@ struct AgentPanel: View {
     private var micButton: some View {
         Image(systemName: speech.listening ? "waveform" : "mic")
             .font(.system(size: 17, weight: .semibold))
-            .frame(width: 44, height: 44)
+            .frame(width: 40, height: 40)
             .foregroundStyle(speech.listening ? Theme.onAccent : Color.primary)
             .background(speech.listening ? palette.accent : Color.primary.opacity(0.07), in: .circle)
             .gesture(DragGesture(minimumDistance: 0)
