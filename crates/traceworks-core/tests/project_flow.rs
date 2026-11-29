@@ -66,14 +66,14 @@ fn agent_edit_lives_on_branch_until_accepted() {
         &p,
         &host,
         "edit_file",
-        &serde_json::json!({"path": "power.tsx", "edits": [{"search": "capacitance=\"10uF\" footprint=\"0402\" pcbX={-5}", "replace": "capacitance=\"22uF\" footprint=\"0402\" pcbX={-5}"}]}),
+        &serde_json::json!({"path": "power.tsx", "edits": [{"search": "name=\"C1\" capacitance=\"10uF\"", "replace": "name=\"C1\" capacitance=\"22uF\""}]}),
         "Bigger input capacitor",
     );
     assert!(!out.is_error, "{}", out.text);
     assert_eq!(out.chip, "+1 −1");
     // Main is untouched; the agent view and the branch have the change.
-    assert!(!std::fs::read_to_string(Path::new(&p.root_path()).join("power.tsx")).unwrap().contains("22uF"));
-    assert!(p.read_file("power.tsx".into(), true).unwrap().contains("22uF"));
+    assert!(!std::fs::read_to_string(Path::new(&p.root_path()).join("power.tsx")).unwrap().contains("name=\"C1\" capacitance=\"22uF\""));
+    assert!(p.read_file("power.tsx".into(), true).unwrap().contains("name=\"C1\" capacitance=\"22uF\""));
     assert_eq!(p.current_branch(), "agent/bigger-input-capacitor");
     let change = p.pending_change().unwrap();
     assert_eq!((change.added, change.removed), (1, 1));
@@ -86,12 +86,12 @@ fn agent_edit_lives_on_branch_until_accepted() {
 
     // The user edits another part of the same file meanwhile; accept three-way merges.
     let path = Path::new(&p.root_path()).join("power.tsx");
-    let user = std::fs::read_to_string(&path).unwrap().replace("AP2112K-3.3", "AP2112K-3.3TRG1");
+    let user = std::fs::read_to_string(&path).unwrap().replace("color=\"green\"", "color=\"red\"");
     std::fs::write(&path, user).unwrap();
     let id = p.accept_change("Use a 22uF input capacitor".into()).unwrap();
     assert!(id.is_some());
     let merged = std::fs::read_to_string(&path).unwrap();
-    assert!(merged.contains("22uF") && merged.contains("AP2112K-3.3TRG1"), "{merged}");
+    assert!(merged.contains("name=\"C1\" capacitance=\"22uF\"") && merged.contains("color=\"red\""), "{merged}");
     assert_eq!(p.current_branch(), "main");
     assert!(!p.has_pending_change());
     assert_eq!(p.history(10).unwrap()[0].summary, "Use a 22uF input capacitor");
@@ -113,24 +113,27 @@ fn discard_removes_branch() {
 #[test]
 fn placement_uses_literals_or_manual_edits() {
     let (_d, p) = fresh_project();
-    // D1 has pcbX/pcbY literals at the board root (-4, -10): the literals move.
-    let r = p.set_placement("D1".into(), -6.0, -9.0, None).unwrap();
+    // R3 has pcbX/pcbY literals at the board root (-13, 8): the literals move.
+    let r = p.set_placement("R3".into(), -12.0, 9.0, None).unwrap();
     assert_eq!(r.method, "source_literal");
     let idx = std::fs::read_to_string(Path::new(&p.root_path()).join("index.tsx")).unwrap();
-    assert!(idx.contains("name=\"D1\" color=\"green\" footprint=\"0603\" pcbX={-6} pcbY={-9}"), "{idx}");
-    // U2 has no literals and the board imports manual-edits.json: a placement relative to its group (-10, 10).
-    let r = p.set_placement("U2".into(), -12.0, 12.5, None).unwrap();
+    assert!(idx.contains("name=\"R3\" resistance=\"10k\" footprint=\"0402\" supplierPartNumbers={{ jlcpcb: [\"C25744\"] }} pcbX={-12} pcbY={9}"), "{idx}");
+    // D1 is placed from UsbC's props (no literal of its own) and the board imports manual-edits.json:
+    // a placement relative to its group.
+    let cj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/devboard.circuit.json")).unwrap()).unwrap();
+    let pos = traceworks_core::circuit::component_position(&cj, "D1").unwrap();
+    let r = p.set_placement("D1".into(), -12.0, -14.5, None).unwrap();
     assert_eq!(r.method, "manual_edits");
     let me: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(&p.root_path()).join("manual-edits.json")).unwrap()).unwrap();
-    assert_eq!(me["pcb_placements"][0]["selector"], ".U2");
-    assert_eq!(me["pcb_placements"][0]["center"]["x"], -2.0);
-    assert_eq!(me["pcb_placements"][0]["center"]["y"], 2.5);
+    assert_eq!(me["pcb_placements"][0]["selector"], ".D1");
+    assert!((me["pcb_placements"][0]["center"]["x"].as_f64().unwrap() - (-12.0 - pos.group_x)).abs() < 1e-3);
+    assert!((me["pcb_placements"][0]["center"]["y"].as_f64().unwrap() - (-14.5 - pos.group_y)).abs() < 1e-3);
     // Rotation goes to the source.
-    p.set_placement("U2".into(), -12.0, 12.5, Some(90.0)).unwrap();
+    p.set_placement("U2".into(), -8.0, -10.0, Some(90.0)).unwrap();
     let pw = std::fs::read_to_string(Path::new(&p.root_path()).join("power.tsx")).unwrap();
-    assert!(pw.contains("pcbRotation={90}"), "{pw}");
+    assert!(pw.contains("name=\"U2\" pcbX={-8} pcbY={-10} pcbRotation={90}"), "{pw}");
     // Touch edits commit on main.
-    assert!(p.commit_all("Move D1 and U2".into()).unwrap().is_some());
+    assert!(p.commit_all("Move R3, D1 and U2".into()).unwrap().is_some());
     assert_eq!(p.history(5).unwrap()[0].files_changed, 3);
 }
 
