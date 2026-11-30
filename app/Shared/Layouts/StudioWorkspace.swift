@@ -242,11 +242,11 @@ struct StudioWorkspace: View {
         VStack {
             Spacer()
             Capsule()
-                .fill(.white.opacity(dockScrolling && !typingDocked && dockVisible > 0 ? 0.85 : 0))
-                .frame(width: 36, height: 5)
+                .fill(.white.opacity(dockScrolling && !typingDocked && dockVisible > 0 ? 0.55 : 0))
+                .frame(width: 36, height: 3)
                 .animation(.easeOut(duration: dockScrolling ? 0.15 : 0.4), value: dockScrolling)
                 .blendMode(.difference)
-                .padding(.bottom, barBand + dockVisible + 6)   // the bar is 56 tall, 14 up
+                .padding(.bottom, barBand + dockVisible + 8)   // the bar is 56 tall, 14 up
         }
         .frame(maxWidth: .infinity)
         .allowsHitTesting(false)
