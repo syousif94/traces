@@ -37,6 +37,8 @@ struct StudioWorkspace: View {
     #endif
     /// A drag on the bar is resizing the panels (vertical) rather than scrolling it.
     @State private var barAxis: Axis?
+    /// The bottom panels are paging sideways: a pill above the bar shows it drags up and down.
+    @State private var dockScrolling = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var hSize
     private var compact: Bool { hSize == .compact }
@@ -98,6 +100,7 @@ struct StudioWorkspace: View {
 
             selectionOverlay
             bar
+            if docked { barGrip }
 
             if docked { dock } else { side }
         }
@@ -232,6 +235,24 @@ struct StudioWorkspace: View {
         .ignoresSafeArea(.container, edges: .horizontal)
     }
 
+    /// While the bottom panels page sideways, a thin pill just above the bar (and moving with it)
+    /// says the bar drags up and down to resize the panels. It inverts what is behind it, so it
+    /// reads over any view; its own layer, so the blend reaches the live view. As in Nurby.
+    private var barGrip: some View {
+        VStack {
+            Spacer()
+            Capsule()
+                .fill(.white.opacity(dockScrolling && !typingDocked && dockVisible > 0 ? 0.85 : 0))
+                .frame(width: 36, height: 5)
+                .animation(.easeOut(duration: dockScrolling ? 0.15 : 0.4), value: dockScrolling)
+                .blendMode(.difference)
+                .padding(.bottom, barBand + dockVisible + 6)   // the bar is 56 tall, 14 up
+        }
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     /// Up or down on the bar does what the panels' top edge does: resize them, or drag them away
     /// and back. In the side layout, down puts the sidebar away and up brings it back. Sideways
     /// drags are left to the bar's own scrolling, and taps to its buttons.
@@ -314,6 +335,7 @@ struct StudioWorkspace: View {
             }
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $dockPage)
+            .onScrollPhaseChange { _, phase in dockScrolling = phase.isScrolling }
             .defaultScrollAnchor(.center)
             .contentMargins(.horizontal, (fullWidth - dockPanelWidth) / 2, for: .scrollContent)
             .scrollClipDisabled()   // keep the glass shadows
