@@ -38,7 +38,6 @@ struct StudioWorkspace: View {
     /// A drag on the bar is resizing the panels (vertical) rather than scrolling it.
     @State private var barAxis: Axis?
     /// The bottom panels are paging sideways: a pill above the bar shows it drags up and down.
-    @State private var dockScrolling = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var hSize
     private var compact: Bool { hSize == .compact }
@@ -235,16 +234,16 @@ struct StudioWorkspace: View {
         .ignoresSafeArea(.container, edges: .horizontal)
     }
 
-    /// While the bottom panels page sideways, a thin pill just above the bar (and moving with it)
-    /// says the bar drags up and down to resize the panels. It inverts what is behind it, so it
+    /// A thin pill just above the bar (and moving with it) says the bar drags up and down to
+    /// resize the panels. It inverts what is behind it, so it
     /// reads over any view; its own layer, so the blend reaches the live view. As in Nurby.
     private var barGrip: some View {
         VStack {
             Spacer()
             Capsule()
-                .fill(.white.opacity(dockScrolling && !typingDocked && dockVisible > 0 ? 0.55 : 0))
+                .fill(.white.opacity(!typingDocked && dockVisible > 0 ? 0.55 : 0))
                 .frame(width: 36, height: 3)
-                .animation(.easeOut(duration: dockScrolling ? 0.15 : 0.4), value: dockScrolling)
+                .animation(.easeOut(duration: 0.2), value: typingDocked)
                 .blendMode(.difference)
                 .padding(.bottom, barBand + dockVisible + 8)   // the bar is 56 tall, 14 up
         }
@@ -335,7 +334,6 @@ struct StudioWorkspace: View {
             }
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $dockPage)
-            .onScrollPhaseChange { _, phase in dockScrolling = phase.isScrolling }
             .defaultScrollAnchor(.center)
             .contentMargins(.horizontal, (fullWidth - dockPanelWidth) / 2, for: .scrollContent)
             .scrollClipDisabled()   // keep the glass shadows
