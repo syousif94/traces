@@ -333,6 +333,7 @@ struct StudioWorkspace: View {
                     agentPanel.frame(width: dockPanelWidth, height: dockHeight).id(2)
                 }
                 .scrollTargetLayout()
+                .background(FastDeceleration())   // settle on a panel quickly
             }
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $dockPage)
@@ -491,6 +492,36 @@ struct StudioWorkspace: View {
         #endif
         return out
     }
+}
+
+/// Put in a scroll view's content: gives the scroll view UIKit's fast deceleration, so a flick
+/// settles on its target (a panel, with `.viewAligned`) in a short glide instead of a long one.
+private struct FastDeceleration: View {
+    var body: some View {
+        #if os(iOS)
+        Finder().allowsHitTesting(false)
+        #else
+        Color.clear
+        #endif
+    }
+
+    #if os(iOS)
+    private struct Finder: UIViewRepresentable {
+        func makeUIView(context: Context) -> UIView { Probe() }
+        func updateUIView(_ view: UIView, context: Context) {}
+
+        final class Probe: UIView {
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                var view = superview
+                while let v = view {
+                    if let scroll = v as? UIScrollView { scroll.decelerationRate = .fast; return }
+                    view = v.superview
+                }
+            }
+        }
+    }
+    #endif
 }
 
 /// Clips the sides only, leaving room above and below for shadows.
