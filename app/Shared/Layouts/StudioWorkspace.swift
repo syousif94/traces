@@ -248,6 +248,8 @@ struct StudioWorkspace: View {
                 .padding(.bottom, barBand + dockVisible + 8)   // the bar is 56 tall, 14 up
         }
         .frame(maxWidth: .infinity)
+        // Centred on the screen like the bar it sits on, past the side insets (the Duo's camera strip).
+        .ignoresSafeArea(.container, edges: .horizontal)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
