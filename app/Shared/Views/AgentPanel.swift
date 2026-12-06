@@ -46,6 +46,7 @@ struct AgentPanel: View {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
                 .onChange(of: doc.pendingChange?.added) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                .modifier(MoreBelowRule())
             }
             input
         }
@@ -539,5 +540,24 @@ struct FlowLayout: Layout {
             s.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
             x += sz.width + spacing; rowH = max(rowH, sz.height)
         }
+    }
+}
+
+/// A hairline along a scroll view's bottom edge, shown while there is more below (it isn't
+/// scrolled to the end), so the list reads as separate from what sits under it.
+private struct MoreBelowRule: ViewModifier {
+    @State private var moreBelow = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { g in
+                g.contentOffset.y + g.containerSize.height < g.contentSize.height + g.contentInsets.bottom - 2
+            } action: { _, more in moreBelow = more }
+            .overlay(alignment: .bottom) {
+                Divider()
+                    .opacity(moreBelow ? 1 : 0)
+                    .animation(.easeOut(duration: 0.15), value: moreBelow)
+                    .allowsHitTesting(false)
+            }
     }
 }
