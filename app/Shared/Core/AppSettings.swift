@@ -18,9 +18,6 @@ final class AppSettings {
     /// The last few OpenRouter models used, newest first (the agent header's quick menu).
     private(set) var recentOpenRouterModels: [String]
     var mcpEnabled: Bool { didSet { d.set(mcpEnabled, forKey: "mcpEnabled") } }
-    /// DigiKey Product Information API (v4) credentials, for parts search.
-    var digikeyClientId: String { didSet { Keychain.set(digikeyClientId, for: "digikeyClientId") } }
-    var digikeyClientSecret: String { didSet { Keychain.set(digikeyClientSecret, for: "digikeyClientSecret") } }
 
     /// OpenRouter's tool-calling models, loaded once for names, prices and image support.
     private(set) var openRouterModels: [OpenRouter.Model] = []
@@ -38,8 +35,6 @@ final class AppSettings {
         let ak = Keychain.get("anthropic") ?? "", ok = Keychain.get("openrouter") ?? ""
         provider = d.string(forKey: "provider") ?? (ak.isEmpty && !ok.isEmpty ? "openrouter" : "anthropic")
         mcpEnabled = d.object(forKey: "mcpEnabled") as? Bool ?? true
-        digikeyClientId = Keychain.get("digikeyClientId") ?? ""
-        digikeyClientSecret = Keychain.get("digikeyClientSecret") ?? ""
     }
 
     private func rememberOpenRouterModel() {

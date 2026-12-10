@@ -46,19 +46,17 @@ struct PartToPlace: Sendable, Hashable {
 }
 
 /// Real parts: JLCPCB/LCSC through jlcsearch (tscircuit's public JLC index) with footprints from
-/// EasyEDA, and DigiKey through its Product Information API (your own client id and secret).
-/// A DigiKey part is matched to the same manufacturer part number at JLCPCB for its footprint;
-/// common passives and packages fall back to a tscircuit footprint string.
+/// EasyEDA.
 enum PartsCatalog {
     enum Source: String, CaseIterable, Identifiable, Sendable {
-        case jlc = "JLCPCB", digikey = "DigiKey"
+        case jlc = "JLCPCB"
         var id: String { rawValue }
     }
 
     struct Hit: Identifiable, Sendable, Hashable {
         var id: String { source.rawValue + ":" + partNumber }
         var source: Source
-        /// LCSC (C25804) or DigiKey (311-10.0KHRCT-ND) part number.
+        /// LCSC part number (C25804).
         var partNumber: String
         var mpn: String
         var manufacturer: String?
@@ -69,19 +67,15 @@ enum PartsCatalog {
         /// JLCPCB Basic parts carry no extended-part loading fee.
         var basic = false
         var category: String?
-        /// DigiKey parameters (name → value), used for the footprint fallback.
-        var parameters: [String: String] = [:]
         var url: URL?
     }
 
     enum CatalogError: LocalizedError {
-        case http(Int, String), notFound(String), noFootprint(String), noDigiKeyKey, rateLimited
+        case http(Int, String), notFound(String), rateLimited
         var errorDescription: String? {
             switch self {
             case .http(let c, let m): "The parts service answered \(c). \(m)"
             case .notFound(let p): "EasyEDA has no symbol and footprint for \(p)."
-            case .noFootprint(let p): "No footprint found for \(p): it isn't stocked at JLCPCB and its package isn't one Traces can draw. Ask the agent to make one."
-            case .noDigiKeyKey: "Add your DigiKey API client ID and secret in Settings to search DigiKey."
             case .rateLimited: "EasyEDA is rate-limiting this network. Wait a couple of minutes and try again."
             }
         }
@@ -160,14 +154,11 @@ enum PartsCatalog {
     }
 
     /// JLCPCB part → `imports/<Name>.tsx` (the same layout `tsci import` uses).
-    static func importJLC(_ lcsc: String, extraSuppliers: [String: String] = [:]) async throws -> ImportedModule {
+    static func importJLC(_ lcsc: String) async throws -> ImportedModule {
         let raw = try await fetchEasyEDA(lcsc)
-        var tsx = try await EngineBridge.shared.easyEDAToTSX(raw: raw)
+        let tsx = try await EngineBridge.shared.easyEDAToTSX(raw: raw)
         guard let r = tsx.range(of: #"export const (\w+)"#, options: .regularExpression) else { throw CatalogError.notFound(lcsc) }
         let name = String(tsx[r].split(separator: " ").last ?? "Part")
-        for (supplier, pn) in extraSuppliers {
-            tsx = tsx.replacingOccurrences(of: "supplierPartNumbers={{", with: "supplierPartNumbers={{\n  \"\(supplier)\": [\"\(pn)\"],", options: [], range: tsx.range(of: "supplierPartNumbers={{"))
-        }
         var element = "chip"
         if let body = tsx.range(of: "return (") {
             let rest = tsx[body.upperBound...]
@@ -176,135 +167,12 @@ enum PartsCatalog {
         return ImportedModule(path: "imports/\(name).tsx", componentName: name, source: tsx, element: element)
     }
 
-    // MARK: DigiKey
-
-    private static let tokenCache = TokenCache()
-
-    static var hasDigiKeyKey: Bool {
-        !(Keychain.get("digikeyClientId") ?? "").isEmpty && !(Keychain.get("digikeyClientSecret") ?? "").isEmpty
-    }
-
-    static func searchDigiKey(_ query: String, inStock: Bool = true) async throws -> [Hit] {
-        guard let id = Keychain.get("digikeyClientId"), let secret = Keychain.get("digikeyClientSecret"), !id.isEmpty, !secret.isEmpty else {
-            throw CatalogError.noDigiKeyKey
-        }
-        let token = try await tokenCache.token(id: id, secret: secret)
-        var req = URLRequest(url: URL(string: "https://api.digikey.com/products/v4/search/keyword")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(id, forHTTPHeaderField: "X-DIGIKEY-Client-Id")
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue("US", forHTTPHeaderField: "X-DIGIKEY-Locale-Site")
-        req.setValue("USD", forHTTPHeaderField: "X-DIGIKEY-Locale-Currency")
-        var body: [String: Any] = ["Keywords": query, "Limit": 30, "Offset": 0]
-        if inStock { body["FilterOptionsRequest"] = ["SearchOptions": ["InStock"]] }
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        if (resp as? HTTPURLResponse)?.statusCode == 401 { await tokenCache.clear() }
-        try check(resp, data)
-        let products = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["Products"] as? [[String: Any]] ?? []
-        return products.compactMap { p -> Hit? in
-            let variations = p["ProductVariations"] as? [[String: Any]] ?? []
-            // Prefer cut tape: the variation people buy in prototype quantities.
-            let v = variations.first { ($0["PackageType"] as? [String: Any])?["Name"] as? String == "Cut Tape (CT)" } ?? variations.first
-            guard let dk = v?["DigiKeyProductNumber"] as? String else { return nil }
-            var params: [String: String] = [:]
-            for q in p["Parameters"] as? [[String: Any]] ?? [] {
-                if let n = q["ParameterText"] as? String, let val = q["ValueText"] as? String { params[n] = val }
-            }
-            let desc = p["Description"] as? [String: Any]
-            return Hit(source: .digikey, partNumber: dk, mpn: p["ManufacturerProductNumber"] as? String ?? dk,
-                       manufacturer: (p["Manufacturer"] as? [String: Any])?["Name"] as? String,
-                       package: params["Package / Case"] ?? params["Supplier Device Package"],
-                       description: desc?["ProductDescription"] as? String ?? desc?["DetailedDescription"] as? String ?? "",
-                       stock: (p["QuantityAvailable"] as? NSNumber)?.intValue ?? 0,
-                       price: (p["UnitPrice"] as? NSNumber)?.doubleValue,
-                       category: (p["Category"] as? [String: Any])?["Name"] as? String,
-                       parameters: params, url: (p["ProductUrl"] as? String).flatMap(URL.init(string:)))
-        }
-    }
-
-    private actor TokenCache {
-        var value: (token: String, expires: Date)?
-        func clear() { value = nil }
-        func token(id: String, secret: String) async throws -> String {
-            if let value, value.expires > Date().addingTimeInterval(30) { return value.token }
-            var req = URLRequest(url: URL(string: "https://api.digikey.com/v1/oauth2/token")!)
-            req.httpMethod = "POST"
-            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-            let enc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
-            req.httpBody = Data("client_id=\(enc(id))&client_secret=\(enc(secret))&grant_type=client_credentials".utf8)
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            try PartsCatalog.check(resp, data)
-            let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            guard let t = obj?["access_token"] as? String else { throw CatalogError.http(0, "DigiKey sent no access token.") }
-            value = (t, Date().addingTimeInterval((obj?["expires_in"] as? NSNumber)?.doubleValue ?? 600))
-            return t
-        }
-    }
-
     // MARK: Turning a hit into something to place
 
-    /// JLCPCB: the EasyEDA footprint. DigiKey: the same MPN at JLCPCB if it is there, else a
-    /// tscircuit footprint string for common passives and packages.
+    /// The part's EasyEDA symbol and footprint, imported as a module.
     static func prepare(_ hit: Hit) async throws -> (PartToPlace, ImportedModule?) {
-        switch hit.source {
-        case .jlc:
-            let m = try await importJLC(hit.partNumber)
-            return (PartToPlace(label: hit.mpn, prefix: PartToPlace.prefix(forElement: m.element), tag: m.componentName, module: m.path), m)
-        case .digikey:
-            let norm = { (s: String) in s.uppercased().filter { $0.isLetter || $0.isNumber } }
-            if let jlc = try? await searchJLC(hit.mpn, inStock: false).first(where: { norm($0.mpn) == norm(hit.mpn) }),
-               let m = try? await importJLC(jlc.partNumber, extraSuppliers: ["digikey": hit.partNumber]) {
-                return (PartToPlace(label: hit.mpn, prefix: PartToPlace.prefix(forElement: m.element), tag: m.componentName, module: m.path), m)
-            }
-            guard let p = fallback(hit) else { throw CatalogError.noFootprint(hit.mpn) }
-            return (p, nil)
-        }
-    }
-
-    /// A built-in element with a footprinter string, for parts with no EasyEDA footprint.
-    static func fallback(_ hit: Hit) -> PartToPlace? {
-        let pkg = footprint(for: hit.package ?? "")
-        let ids = "manufacturerPartNumber=\"\(hit.mpn)\" supplierPartNumbers={{ digikey: [\"\(hit.partNumber)\"] }}"
-        let cat = (hit.category ?? "") + " " + hit.description
-        if cat.localizedCaseInsensitiveContains("resistor"), let fp = pkg, let v = hit.parameters["Resistance"].map(engValue) {
-            return PartToPlace(label: hit.mpn, prefix: "R", tag: "resistor", attributes: "resistance=\"\(v)\" footprint=\"\(fp)\" \(ids)")
-        }
-        if cat.localizedCaseInsensitiveContains("capacitor"), let fp = pkg, let v = hit.parameters["Capacitance"].map(engValue) {
-            return PartToPlace(label: hit.mpn, prefix: "C", tag: "capacitor", attributes: "capacitance=\"\(v)\" footprint=\"\(fp)\" \(ids)")
-        }
-        if cat.localizedCaseInsensitiveContains("LED"), let fp = pkg {
-            let color = (hit.parameters["Color"] ?? "red").lowercased().split(separator: " ").first.map(String.init) ?? "red"
-            return PartToPlace(label: hit.mpn, prefix: "D", tag: "led", attributes: "color=\"\(color)\" footprint=\"\(fp)\" \(ids)")
-        }
-        if let fp = pkg, !["0201", "0402", "0603", "0805", "1206", "1210", "2512"].contains(fp) {
-            return PartToPlace(label: hit.mpn, prefix: "U", tag: "chip", attributes: "footprint=\"\(fp)\" \(ids)")
-        }
-        return nil
-    }
-
-    /// DigiKey "Package / Case" → a tscircuit footprinter string.
-    static func footprint(for package: String) -> String? {
-        let p = package.uppercased()
-        for size in ["0201", "0402", "0603", "0805", "1206", "1210", "2512"] where p.hasPrefix(size) { return size }
-        let pins = p.firstMatch(of: /-(\d+)/).flatMap { Int($0.1) }
-        if p.hasPrefix("SOT-23") { return pins.map { $0 == 3 ? "sot23" : "sot23_\($0)" } ?? "sot23" }
-        if p.hasPrefix("SOT-223") { return "sot223" }
-        if p.hasPrefix("SOD-123") { return "sod123" }
-        if p.hasPrefix("SOIC"), let n = pins { return "soic\(n)" }
-        if p.hasPrefix("TSSOP"), let n = pins { return "tssop\(n)" }
-        if p.hasPrefix("MSOP"), let n = pins { return "msop\(n)" }
-        if p.hasPrefix("QFN") || p.contains("VFQFN"), let n = pins { return "qfn\(n)" }
-        if p.hasPrefix("DIP") || p.contains("PDIP"), let n = pins { return "dip\(n)" }
-        return nil
-    }
-
-    /// "10 kOhms" → "10k", "100 nF" → "100nF", "4.7 µF" → "4.7uF".
-    static func engValue(_ s: String) -> String {
-        s.replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: "Ohms", with: "").replacingOccurrences(of: "Ohm", with: "")
-            .replacingOccurrences(of: "µ", with: "u").replacingOccurrences(of: "μ", with: "u")
+        let m = try await importJLC(hit.partNumber)
+        return (PartToPlace(label: hit.mpn, prefix: PartToPlace.prefix(forElement: m.element), tag: m.componentName, module: m.path), m)
     }
 
     static func check(_ resp: URLResponse, _ data: Data) throws {

@@ -1,17 +1,15 @@
 import SwiftUI
 
-/// Add a real part: search JLCPCB (tscircuit's jlcsearch index, footprints from EasyEDA) or
-/// DigiKey (your API key), or drop a generic resistor / capacitor / LED / chip. Choosing one arms
+/// Add a real part: search JLCPCB (tscircuit's jlcsearch index, footprints from EasyEDA), or
+/// drop a generic resistor / capacitor / LED / chip. Choosing one arms
 /// the Place tool; the part's module lands in `imports/` with the first placement. Shown as a sheet.
 struct PartsLibraryPanel: View {
     @Environment(\.palette) private var palette
 
     @Bindable var doc: DocumentModel
     var close: () -> Void
-    var openSettings: () -> Void
     /// Put the cursor in the search field on open (not when the keyboard would cover the panel).
     var autofocus = true
-    @AppStorage("partsSource") private var sourceRaw = PartsCatalog.Source.jlc.rawValue
     @AppStorage("partsInStock") private var inStock = true
     @State private var query = ""
     @State private var hits: [PartsCatalog.Hit] = []
@@ -20,8 +18,6 @@ struct PartsLibraryPanel: View {
     @State private var preparing: String?
     @State private var searchTask: Task<Void, Never>?
     @FocusState private var focused: Bool
-
-    private var source: PartsCatalog.Source { PartsCatalog.Source(rawValue: sourceRaw) ?? .jlc }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -35,13 +31,9 @@ struct PartsLibraryPanel: View {
                         .buttonStyle(.plain).accessibilityLabel("Close")
                         .keyboardShortcut(.cancelAction)
                 }
-                Picker("Source", selection: $sourceRaw) {
-                    ForEach(PartsCatalog.Source.allCases) { Text($0.rawValue).tag($0.rawValue) }
-                }
-                .pickerStyle(.segmented).labelsHidden()
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(source == .jlc ? "Part, value or LCSC number — “ESP32-S3”, “10k 0402”, “C25804”" : "Part or value — “USB-C receptacle”, “100nF 0603”", text: $query)
+                    TextField("Part, value or LCSC number — “ESP32-S3”, “10k 0402”, “C25804”", text: $query)
                         .textFieldStyle(.plain)
                         .focused($focused)
                         .onSubmit { search(now: true) }
@@ -73,7 +65,6 @@ struct PartsLibraryPanel: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .onChange(of: query) { _, _ in search(now: false) }
-        .onChange(of: sourceRaw) { _, _ in hits = []; error = nil; search(now: true) }
         .onChange(of: inStock) { _, _ in search(now: true) }
         .onAppear { if autofocus { focused = true } }
     }
@@ -94,9 +85,7 @@ struct PartsLibraryPanel: View {
                     .buttonStyle(.plain)
                 }
             }
-            Text(source == .jlc
-                 ? "Search JLCPCB for a real part: you get its footprint, pin names and LCSC number, ready for JLCPCB assembly. Basic parts are listed first (no loading fee)."
-                 : "DigiKey parts take their footprint from the same part at JLCPCB when it's there, or from the package for common passives and ICs.")
+            Text("Search JLCPCB for a real part: you get its footprint, pin names and LCSC number, ready for JLCPCB assembly. Basic parts are listed first (no loading fee).")
                 .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4).padding(.top, 6)
         }
     }
@@ -143,9 +132,6 @@ struct PartsLibraryPanel: View {
     private func errorCard(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(text, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.primary)
-            if source == .digikey && !PartsCatalog.hasDigiKeyKey {
-                Button("Open Settings", action: openSettings).font(.subheadline.weight(.semibold)).foregroundStyle(palette.accent).buttonStyle(.plain)
-            }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 16, style: .continuous))
@@ -157,14 +143,14 @@ struct PartsLibraryPanel: View {
         searchTask?.cancel()
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { hits = []; searching = false; return }
-        let src = source, stock = inStock
+        let stock = inStock
         searchTask = Task {
             if !now { try? await Task.sleep(for: .milliseconds(450)) }
             guard !Task.isCancelled else { return }
             searching = true
             defer { searching = false }
             do {
-                let r = src == .jlc ? try await PartsCatalog.searchJLC(q, inStock: stock) : try await PartsCatalog.searchDigiKey(q, inStock: stock)
+                let r = try await PartsCatalog.searchJLC(q, inStock: stock)
                 guard !Task.isCancelled else { return }
                 hits = r
                 error = nil

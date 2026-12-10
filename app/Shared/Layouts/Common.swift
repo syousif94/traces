@@ -52,7 +52,6 @@ struct StudioBar: View {
     var short = false
     var blocked = false
     var back: () -> Void
-    var addPart: () -> Void
     var ask: (String) -> Void
     /// The width the bar's contents want, unscrolled.
     var contentWidth: (CGFloat) -> Void = { _ in }
@@ -142,12 +141,11 @@ struct StudioBar: View {
     private var tools: [Tool] {
         let pick = { (t: CanvasTool) in Tool(name: t.label, symbol: t.icon, active: doc.tool == t) { select(t) } }
         let fit = Tool(name: "Fit", symbol: "arrow.up.left.and.arrow.down.right") { doc.fitRequested += 1 }
-        let add = Tool(name: "Add part", symbol: "plus.square.on.square", active: doc.tool == .place, run: addPart)
         switch doc.viewMode {
         case .schematic:
-            return [pick(.select), add, Tool(name: "Ask about the schematic", symbol: "sparkles") { ask("") }, fit]
+            return [pick(.select), Tool(name: "Ask about the schematic", symbol: "sparkles") { ask("") }, fit]
         case .pcb:
-            return [pick(.select), add, pick(.route), pick(.via), pick(.measure),
+            return [pick(.select), pick(.route), pick(.via), pick(.measure),
                     Tool(name: "Autoroute", symbol: "point.3.filled.connected.trianglepath.dotted") { ask("Route every unrouted connection, then run DRC.") },
                     Tool(name: "Fix DRC", symbol: "checkmark.shield") { ask("Fix the DRC errors.") },
                     fit]

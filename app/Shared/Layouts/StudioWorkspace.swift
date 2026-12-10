@@ -141,7 +141,7 @@ struct StudioWorkspace: View {
         .sheet(isPresented: $showSettings) { SettingsView(doc: doc) }
         // The parts picker is its own sheet, over the board and panels.
         .sheet(isPresented: $library) {
-            PartsLibraryPanel(doc: doc, close: closeLibrary, openSettings: { library = false; showSettings = true })
+            PartsLibraryPanel(doc: doc, close: closeLibrary)
                 .studioSheet(palette)
                 #if os(macOS)
                 .frame(minWidth: 560, idealWidth: 620, minHeight: 620, idealHeight: 720)
@@ -211,7 +211,7 @@ struct StudioWorkspace: View {
                 if doc.tool == .place && doc.viewMode == .pcb { PlacingChip(doc: doc).frame(maxWidth: .infinity) }
                 HStack(spacing: gap) {
                     StudioBar(doc: doc, short: narrow, blocked: barAxis == .vertical,
-                              back: onClose, addPart: openLibrary, ask: ask)
+                              back: onClose, ask: ask)
                         .fixedSize(horizontal: false, vertical: true)
                     if sidebarAway && buttonBesideBar {
                         panelsButton.transition(.scale(scale: 0.6).combined(with: .opacity))

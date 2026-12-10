@@ -4,58 +4,62 @@ struct SettingsView: View {
     @Bindable var settings = AppSettings.shared
     var doc: DocumentModel?
     @State private var networkTools = true
+    /// Which provider's settings are showing; starts on the one new boards use.
+    @State private var providerTab = AppSettings.shared.provider == "openrouter" ? "openrouter" : "anthropic"
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    SecureField("Anthropic API key", text: $settings.anthropicKey)
-                        .textContentType(.password)
-                    HStack {
-                        TextField("Model", text: $settings.anthropicModel)
-                        Menu {
-                            ForEach(Price.claudeModels, id: \.id) { m in
-                                Button { settings.anthropicModel = m.id } label: {
-                                    Text(m.name)
-                                    if let p = Price.claude(m.id) { Text(p.label) }
+                    Picker("Provider", selection: $providerTab) {
+                        Text("Anthropic").tag("anthropic")
+                        Text("OpenRouter").tag("openrouter")
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+                }
+                .listRowBackground(Color.clear)
+                if providerTab == "anthropic" {
+                    Section {
+                        SecureField("Anthropic API key", text: $settings.anthropicKey)
+                            .textContentType(.password)
+                        HStack {
+                            TextField("Model", text: $settings.anthropicModel)
+                            Menu {
+                                ForEach(Price.claudeModels, id: \.id) { m in
+                                    Button { settings.anthropicModel = m.id } label: {
+                                        Text(m.name)
+                                        if let p = Price.claude(m.id) { Text(p.label) }
+                                    }
                                 }
-                            }
-                        } label: { Image(systemName: "list.bullet") }
-                        .menuStyle(.button).buttonStyle(.borderless).fixedSize()
-                        .accessibilityLabel("Choose a Claude model")
+                            } label: { Image(systemName: "list.bullet") }
+                            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
+                            .accessibilityLabel("Choose a Claude model")
+                        }
+                        if let p = Price.claude(settings.anthropicModel) {
+                            LabeledContent("Price", value: "\(p.label) · cache reads \(Price.money(p.cacheRead))")
+                        }
+                        Picker("Effort", selection: $settings.effort) {
+                            ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                        }
+                    } header: { Text("Claude (Anthropic API)") } footer: {
+                        Text("The key is stored in the Keychain and sent only to api.anthropic.com. Requests opt in to server-side fallbacks, so a refused turn can be retried on a fallback model. Prices are dollars per million input / output tokens, at Anthropic's list rates.")
                     }
-                    if let p = Price.claude(settings.anthropicModel) {
-                        LabeledContent("Price", value: "\(p.label) · cache reads \(Price.money(p.cacheRead))")
+                } else {
+                    Section {
+                        SecureField("OpenRouter API key", text: $settings.openRouterKey)
+                            .textContentType(.password)
+                        NavigationLink {
+                            OpenRouterModelList(settings: settings)
+                        } label: {
+                            LabeledContent("Model", value: settings.openRouterModel.isEmpty ? "Choose…" : settings.openRouterName(settings.openRouterModel))
+                        }
+                        if let p = settings.openRouterInfo(settings.openRouterModel)?.price {
+                            LabeledContent("Price", value: p.label)
+                        }
+                    } header: { Text("OpenRouter") } footer: {
+                        Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account. The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
                     }
-                    Picker("Effort", selection: $settings.effort) {
-                        ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
-                    }
-                } header: { Text("Claude (Anthropic API)") } footer: {
-                    Text("The key is stored in the Keychain and sent only to api.anthropic.com. Requests opt in to server-side fallbacks, so a refused turn can be retried on a fallback model. Prices are dollars per million input / output tokens, at Anthropic's list rates.")
-                }
-                Section {
-                    SecureField("OpenRouter API key", text: $settings.openRouterKey)
-                        .textContentType(.password)
-                    NavigationLink {
-                        OpenRouterModelList(settings: settings)
-                    } label: {
-                        LabeledContent("Model", value: settings.openRouterModel.isEmpty ? "Choose…" : settings.openRouterName(settings.openRouterModel))
-                    }
-                    if let p = settings.openRouterInfo(settings.openRouterModel)?.price {
-                        LabeledContent("Price", value: p.label)
-                    }
-                } header: { Text("OpenRouter") } footer: {
-                    Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account. The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
-                }
-                Section {
-                    TextField("Client ID", text: $settings.digikeyClientId)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        #endif
-                    SecureField("Client secret", text: $settings.digikeyClientSecret)
-                } header: { Text("DigiKey") } footer: {
-                    Text("For DigiKey search in Add a part. Create an app at developer.digikey.com with the Product Information V4 API and paste its credentials here. They're kept in the Keychain and sent only to api.digikey.com. JLCPCB search needs no key.")
                 }
                 if let doc {
                     Section {

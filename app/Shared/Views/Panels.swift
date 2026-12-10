@@ -119,7 +119,7 @@ struct ComponentsList: View {
         VStack(spacing: 10) {
             Image(systemName: "cpu").font(.system(size: 28, weight: .light)).foregroundStyle(Theme.muted)
             Text("No parts yet").font(.headline)
-            Text("Add a part from JLCPCB or DigiKey, or ask the agent to design the board for you.")
+            Text("Add a part from JLCPCB, or ask the agent to design the board for you.")
                 .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             HStack(spacing: 8) {
                 Button(action: addPart) { Label("Add a part", systemImage: "plus") }
