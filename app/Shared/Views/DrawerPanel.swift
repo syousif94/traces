@@ -12,6 +12,9 @@ struct DrawerPanel: View {
     @Binding var tab: DrawerTab
     var hide: () -> Void
     var hideSymbol = "sidebar.right"
+    /// Back to all projects: in the header only when the panels are along the bottom (the side
+    /// layout has its own button at the top left), as in Nurby.
+    var goHome: (() -> Void)? = nil
     var addPart: () -> Void
     var ask: () -> Void = {}
     var openSettings: () -> Void
@@ -80,6 +83,11 @@ struct DrawerPanel: View {
 
     private var header: some View {
         HStack(spacing: 8) {
+            if let goHome {
+                Button(action: goHome) { HeaderIcon(symbol: "chevron.left") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("All projects")
+            }
             Menu {
                 Button("Export fab ZIP…", systemImage: "square.and.arrow.up") { doc.exportRequested += 1 }
                 Button("Run DRC", systemImage: "checkmark.shield") { Task { await doc.runDRC(); doc.showDRC = true } }
@@ -106,8 +114,8 @@ struct DrawerPanel: View {
                     }
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                // Clear of the panel's rounded corner.
-                .padding(.leading, 12)
+                // Clear of the panel's rounded corner (no back button before it).
+                .padding(.leading, goHome == nil ? 12 : 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
             }

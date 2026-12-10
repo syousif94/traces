@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The board studio, laid out like Nurby's part studio on every device: the live view full-bleed,
-/// one bar floating at the bottom (back, the Schematic / PCB / 3D / Code switcher, the view's
+/// a back button (top left; in the drawer's header when the panels are along the bottom, as in Nurby),
+/// one bar floating at the bottom (the Schematic / PCB / 3D / Code switcher, the view's
 /// tools, PCB layers, DRC and the panels button; drag it up or down to resize or hide the
 /// panels), and one sidebar on the right: the drawer (parts, layers, files, history) above the agent; the
 /// parts library opens as a sheet. Each panel is a fixed 80% of the height
@@ -170,14 +171,17 @@ struct StudioWorkspace: View {
         doc.viewMode == .pcb && doc.selection != nil && !(docked && dockOffset == 0 && (narrow || dockPage == 0))
     }
 
-    /// The selected part's exact position, top left of the open area.
+    /// Back to all projects, then the selected part's exact position, top left of the open area.
     private var selectionOverlay: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading) {
-                if showsSelectionCard {
-                    NumberInputBar(doc: doc, vertical: true)
-                        .frame(width: 350, alignment: .leading)
-                        .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
+                HStack(alignment: .top, spacing: 10) {
+                    if !docked { backButton }
+                    if showsSelectionCard {
+                        NumberInputBar(doc: doc, vertical: true)
+                            .frame(width: 350, alignment: .leading)
+                            .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -187,6 +191,18 @@ struct StudioWorkspace: View {
             if !docked { Color.clear.frame(width: max(sideCover - insets.trailing, 0)).allowsHitTesting(false) }
         }
         .animation(.snappy(duration: 0.25), value: doc.selection)
+    }
+
+    /// Back to all projects: its own glass button at the top left (side layout only; along the
+    /// bottom it sits in the drawer's header). As in Nurby.
+    private var backButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
+                .frame(width: 52, height: 52)
+        }
+        .tint(.primary)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityLabel("All projects")
     }
 
     // MARK: Bar
@@ -211,7 +227,7 @@ struct StudioWorkspace: View {
                 if doc.tool == .place && doc.viewMode == .pcb { PlacingChip(doc: doc).frame(maxWidth: .infinity) }
                 HStack(spacing: gap) {
                     StudioBar(doc: doc, short: narrow, blocked: barAxis == .vertical,
-                              back: onClose, ask: ask)
+                              ask: ask)
                         .fixedSize(horizontal: false, vertical: true)
                     if sidebarAway && buttonBesideBar {
                         panelsButton.transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -279,6 +295,7 @@ struct StudioWorkspace: View {
     private var editor: some View {
         DrawerPanel(doc: doc, tab: $drawerTab, hide: hide,
                     hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right",
+                    goHome: docked ? onClose : nil,
                     addPart: openLibrary, ask: { ask("") }, openSettings: { showSettings = true })
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))

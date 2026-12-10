@@ -40,7 +40,7 @@ struct LiveView: View {
     }
 }
 
-/// The one bar of the studio, at the bottom: back, the view switcher, the view's tools, the PCB
+/// The one bar of the studio, at the bottom: the view switcher, the view's tools, the PCB
 /// layers and design-rule status, in groups with dividers. It scrolls sideways when it doesn't fit,
 /// and reports the width it wants so the studio can move the panels button (`PanelsButton`) above it.
 /// Dragging it up or down resizes or hides the panels (the studio does that); `blocked` is set while
@@ -51,7 +51,6 @@ struct StudioBar: View {
     @Bindable var doc: DocumentModel
     var short = false
     var blocked = false
-    var back: () -> Void
     var ask: (String) -> Void
     /// The width the bar's contents want, unscrolled.
     var contentWidth: (CGFloat) -> Void = { _ in }
@@ -66,9 +65,6 @@ struct StudioBar: View {
         ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    item("All projects", "chevron.left", weight: .semibold, action: back)
-                        .scrubItem("back", name: "All projects", symbol: "chevron.left", in: scrub, run: back)
-                    divider
                     switcher
                     if !tools.isEmpty {
                         divider
