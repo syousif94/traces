@@ -1,0 +1,4 @@
+zone: sammyy.dev
+services:
+  - host: traces.sammyy.dev
+    static: { dir: ./docs }   # mirror of the GitHub Pages site, deployed to Cloudflare's edge
