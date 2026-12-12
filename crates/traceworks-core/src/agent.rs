@@ -23,7 +23,8 @@ const REFERENCE: &str = include_str!("../prompt/tscircuit-reference.md");
 pub struct ModelConfig {
     /// "anthropic" | "openrouter" (any tool-calling model on OpenRouter; "openai" is read as "openrouter")
     pub provider: String,
-    /// e.g. https://api.anthropic.com or https://openrouter.ai/api/v1
+    /// e.g. https://api.anthropic.com or https://openrouter.ai/api/v1; for "openrouter" any
+    /// OpenRouter-compatible server, such as AI Proxy's `{host}/api/v1` (empty: openrouter.ai).
     pub base_url: String,
     pub model: String,
     pub api_key: String,
@@ -211,7 +212,15 @@ impl Agent {
             let (content, stop_reason, usage) = match reply {
                 Ok(r) => r,
                 Err(e) => {
-                    emit(json!({"type": "error", "message": e.to_string()}), &mut th.ui);
+                    let mut ev = json!({"type": "error", "message": e.to_string()});
+                    // HTTP errors carry the status, code and the server's own message, so the panel can
+                    // act on AI Proxy's 401 (signed out), 402 (payment) and 429 (daily limit).
+                    if let CoreError::Http { status, code, message } = &e {
+                        ev["status"] = json!(status);
+                        ev["code"] = json!(code);
+                        ev["detail"] = json!(message);
+                    }
+                    emit(ev, &mut th.ui);
                     drop_documents(&mut th.messages);
                     self.save(th);
                     return Err(e);
@@ -417,13 +426,17 @@ fn post_stream(url: &str, headers: &[(&str, String)], body: &Value, on_event: &m
             }
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
-                let retry = code == 429 || code >= 500;
+                let err = serde_json::from_str::<Value>(&text).ok().map(|v| v["error"].clone()).unwrap_or(Value::Null);
+                let kind = match &err["code"] {
+                    Value::String(s) => s.clone(),
+                    Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+                // A daily spending limit (AI Proxy) won't lift in a few seconds; rate limits and 5xx might.
+                let retry = (code == 429 && kind != "daily_limit") || code >= 500;
                 if !retry || attempt == 3 {
-                    let msg = serde_json::from_str::<Value>(&text)
-                        .ok()
-                        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-                        .unwrap_or(text);
-                    return Err(CoreError::Model(format!("HTTP {code}: {msg}")));
+                    let message = err["message"].as_str().map(str::to_string).unwrap_or(text);
+                    return Err(CoreError::Http { status: code, code: kind, message });
                 }
             }
             Err(e) => {
@@ -645,13 +658,14 @@ fn to_openai(system: &str, messages: &[Value]) -> Vec<Value> {
 const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 
 fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str)) -> Result<Reply> {
+    let base = if cfg.base_url.trim().is_empty() { OPENROUTER } else { cfg.base_url.trim().trim_end_matches('/') };
     if cfg.api_key.trim().is_empty() {
-        return Err(CoreError::Model("add your OpenRouter API key in Settings".into()));
+        let what = if base == OPENROUTER { "add your OpenRouter API key" } else { "sign in to AI Proxy" };
+        return Err(CoreError::Model(format!("{what} in Settings")));
     }
     if cfg.model.trim().is_empty() {
-        return Err(CoreError::Model("choose an OpenRouter model in Settings".into()));
+        return Err(CoreError::Model("choose a model in Settings".into()));
     }
-    let base = if cfg.base_url.trim().is_empty() { OPENROUTER } else { cfg.base_url.trim_end_matches('/') };
     let url = if base.ends_with("/v1") { format!("{base}/chat/completions") } else { format!("{base}/v1/chat/completions") };
     let tools: Vec<Value> = tools
         .iter()
@@ -744,9 +758,15 @@ mod tests {
 
     /// Serves one canned SSE reply on a local port and returns its base URL.
     fn sse_server(events: &'static str) -> String {
+        serve_once("200 OK", "text/event-stream", events).0
+    }
+
+    /// Answers one request with `status` and `body`; returns the base URL and the request as received.
+    fn serve_once(status: &'static str, content_type: &'static str, body: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
             // Read the whole request (headers, then the body's content-length) before answering.
@@ -762,11 +782,12 @@ mod tests {
                 }
                 if n == 0 { break; }
             }
-            let head = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", events.len());
+            let _ = tx.send(String::from_utf8_lossy(&req).to_string());
+            let head = format!("HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
             sock.write_all(head.as_bytes()).unwrap();
-            sock.write_all(events.as_bytes()).unwrap();
+            sock.write_all(body.as_bytes()).unwrap();
         });
-        format!("http://{addr}")
+        (format!("http://{addr}"), rx)
     }
 
     fn config(provider: &str, base: String, model: &str) -> ModelConfig {
@@ -822,5 +843,46 @@ mod tests {
         assert_eq!(content[0]["text"], "On it.");
         assert_eq!(content[1], json!({"type": "tool_use", "id": "c1", "name": "run_drc", "input": {}}));
         assert_eq!(usage["cost"].as_f64(), Some(0.01));
+    }
+
+    /// AI Proxy is the OpenRouter provider on another base URL: requests go to `{base}/chat/completions`
+    /// there, with the proxy key as the bearer token.
+    #[test]
+    fn openrouter_uses_configured_base_url() {
+        let (host, req) = serve_once("200 OK", "text/event-stream", concat!(
+            "data: {\"model\":\"aiproxy/echo\",\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"cost\":0.001}}\n\n",
+            "data: [DONE]\n\n",
+        ));
+        let mut cfg = config("openrouter", format!("{host}/api/v1/"), "aiproxy/echo");
+        cfg.api_key = "sk-aip-test".into();
+        let (content, stop, usage) = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}).unwrap();
+        let req = req.recv().unwrap();
+        assert!(req.starts_with("POST /api/v1/chat/completions HTTP/1.1"), "{req}");
+        assert!(req.to_ascii_lowercase().contains("authorization: bearer sk-aip-test"));
+        assert_eq!((content[0]["text"].as_str(), stop.as_str()), (Some("hello"), "end_turn"));
+        assert_eq!((usage["model"].as_str(), usage["cost"].as_f64()), (Some("aiproxy/echo"), Some(0.001)));
+        // No key: the message says where to get one.
+        cfg.api_key.clear();
+        let e = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}).unwrap_err();
+        assert!(e.to_string().contains("sign in to AI Proxy"));
+    }
+
+    /// 402 and 429 `daily_limit` come back at once with their status and code (no retries).
+    #[test]
+    fn http_errors_keep_status_and_code() {
+        for (status, body, want) in [
+            ("402 Payment Required", r#"{"error":{"message":"Add a card","code":"payment_required"}}"#, (402, "payment_required", "Add a card")),
+            ("429 Too Many Requests", r#"{"error":{"message":"Daily limit reached","code":"daily_limit"}}"#, (429, "daily_limit", "Daily limit reached")),
+            ("401 Unauthorized", r#"{"error":{"message":"Invalid key","code":401}}"#, (401, "401", "Invalid key")),
+        ] {
+            let (base, _req) = serve_once(status, "application/json", body);
+            let started = std::time::Instant::now();
+            match openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}) {
+                Err(CoreError::Http { status, code, message }) => assert_eq!((status, code.as_str(), message.as_str()), want),
+                other => panic!("expected an HTTP error, got {other:?}"),
+            }
+            assert!(started.elapsed() < Duration::from_secs(1), "retried {status}");
+        }
     }
 }

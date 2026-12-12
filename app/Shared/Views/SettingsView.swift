@@ -1,25 +1,34 @@
 import SwiftUI
+import AuthenticationServices
 
 struct SettingsView: View {
     @Bindable var settings = AppSettings.shared
+    @Bindable var proxy = AIProxy.shared
     var doc: DocumentModel?
     @State private var networkTools = true
     /// Which provider's settings are showing; starts on the one new boards use.
-    @State private var providerTab = AppSettings.shared.provider == "openrouter" ? "openrouter" : "anthropic"
+    @State private var providerTab = AppSettings.shared.provider
+    @State private var showManage = false
+    @State private var signingIn = false
+    @State private var signInError: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.webAuthenticationSession) private var webAuth
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     Picker("Provider", selection: $providerTab) {
-                        Text("Anthropic").tag("anthropic")
-                        Text("OpenRouter").tag("openrouter")
+                        Text("AI Proxy").tag("aiproxy")
+                        Text("Anthropic key").tag("anthropic")
+                        Text("My OpenRouter key").tag("openrouter")
                     }
                     .pickerStyle(.segmented).labelsHidden()
                 }
                 .listRowBackground(Color.clear)
-                if providerTab == "anthropic" {
+                if providerTab == "aiproxy" {
+                    aiProxySection
+                } else if providerTab == "anthropic" {
                     Section {
                         SecureField("Anthropic API key", text: $settings.anthropicKey)
                             .textContentType(.password)
@@ -82,6 +91,14 @@ struct SettingsView: View {
                 }
                 #endif
                 Section {
+                    Picker("AI Proxy server", selection: $proxy.server) {
+                        Text("Live").tag(AIProxy.Server.live)
+                        Text("Test").tag(AIProxy.Server.test)
+                    }
+                } header: { Text("Developer") } footer: {
+                    Text("Test uses Stripe test mode and separate accounts: any @example.com email signs in with code 000000, and the free Echo model replies with your message. Each server keeps its own sign-in.")
+                }
+                Section {
                     LabeledContent("tscircuit engine", value: EngineBridge.shared.version)
                     LabeledContent("Core", value: coreVersion())
                 } header: { Text("About") } footer: {
@@ -92,14 +109,82 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear { if let doc { networkTools = doc.project.settings().networkTools } }
+            .task(id: proxy.server) { await proxy.refreshStatus() }
+            .sheet(isPresented: $showManage) { ManageAccountSheet() }
         }
         .frame(minWidth: 480, minHeight: 560)
+    }
+}
+
+extension SettingsView {
+    /// Sign in by email (browser sheet), then the account's spend and limit, Manage account and Sign out.
+    @ViewBuilder var aiProxySection: some View {
+        Section {
+            if let a = proxy.account {
+                LabeledContent("Account", value: proxy.status?.email ?? a.email)
+                if let spend = proxy.spendLabel {
+                    LabeledContent("Today", value: spend)
+                } else if let e = proxy.statusError {
+                    Text(e).font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Today") { ProgressView().controlSize(.small) }
+                }
+                if let note = proxy.billingNote { Text(note).font(.footnote).foregroundStyle(Theme.warning) }
+                NavigationLink {
+                    OpenRouterModelList(settings: settings, aiProxy: true)
+                } label: {
+                    LabeledContent("Model", value: settings.aiProxyModel.isEmpty ? "Choose…" : settings.label(provider: "aiproxy"))
+                }
+                if let p = settings.aiProxyInfo(settings.aiProxyModel)?.price {
+                    LabeledContent("Price", value: p.label)
+                }
+                Button("Manage account", systemImage: "creditcard") { showManage = true }
+                Button("Sign out", role: .destructive) { proxy.signOut() }
+            } else {
+                Button(action: signIn) {
+                    HStack {
+                        Label("Sign in with email", systemImage: "envelope")
+                        if signingIn { Spacer(); ProgressView().controlSize(.small) }
+                    }
+                }
+                .disabled(signingIn)
+                if let e = signInError { Text(e).font(.footnote).foregroundStyle(.red) }
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Text("AI Proxy")
+                if proxy.isTest { AIProxyTestBadge() }
+            }
+        } footer: {
+            Text("Any tool-calling model without your own key: sign in by email, add a card, and pay for what you use, billed daily. Set a daily limit in Manage account. The key is stored in the Keychain.")
+        }
+        .task { await settings.loadAIProxyModels() }
+    }
+
+    func signIn() {
+        signingIn = true
+        signInError = nil
+        let webAuth = webAuth
+        Task {
+            defer { signingIn = false }
+            do {
+                try await proxy.signIn { url in
+                    try await webAuth.authenticate(using: url, callback: .customScheme("traces"),
+                                                   preferredBrowserSession: .shared, additionalHeaderFields: [:])
+                }
+                await settings.loadAIProxyModels()
+            } catch {
+                signInError = error.localizedDescription
+            }
+        }
     }
 }
 
 /// OpenRouter's tool-calling models, searchable, with prices.
 struct OpenRouterModelList: View {
     @Bindable var settings: AppSettings
+    /// Choosing AI Proxy's model (its list, the echo model on the Test server) instead of OpenRouter's.
+    var aiProxy = false
     @State private var search = ""
     @Environment(\.dismiss) private var dismiss
 
@@ -107,11 +192,11 @@ struct OpenRouterModelList: View {
         List {
             if let e = settings.openRouterError {
                 Text(e).foregroundStyle(.red).font(.footnote)
-            } else if settings.openRouterModels.isEmpty {
+            } else if models.isEmpty {
                 HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
             }
             ForEach(filtered) { m in
-                Button { settings.openRouterModel = m.id; dismiss() } label: {
+                Button { if aiProxy { settings.aiProxyModel = m.id } else { settings.openRouterModel = m.id }; dismiss() } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
@@ -122,7 +207,7 @@ struct OpenRouterModelList: View {
                         }
                         Spacer()
                         if let p = m.price { Text(p.label).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                        if settings.openRouterModel == m.id { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        if selected == m.id { Image(systemName: "checkmark").foregroundStyle(.tint) }
                     }
                     .contentShape(.rect)
                 }
@@ -130,8 +215,8 @@ struct OpenRouterModelList: View {
             }
         }
         .searchable(text: $search, prompt: "Search models")
-        .navigationTitle("OpenRouter model")
-        .task { await settings.loadOpenRouterModels() }
+        .navigationTitle(aiProxy ? "AI Proxy model" : "OpenRouter model")
+        .task { if aiProxy { await settings.loadAIProxyModels() } else { await settings.loadOpenRouterModels() } }
         .safeAreaInset(edge: .bottom) {
             Text("Only models that can call tools are listed. Prices are dollars per million input / output tokens; \(Image(systemName: "eye")) reads images.")
                 .font(.caption).foregroundStyle(.secondary).padding(8).frame(maxWidth: .infinity)
@@ -139,10 +224,13 @@ struct OpenRouterModelList: View {
         }
     }
 
+    private var models: [OpenRouter.Model] { aiProxy ? settings.aiProxyModels : settings.openRouterModels }
+    private var selected: String { aiProxy ? settings.aiProxyModel : settings.openRouterModel }
+
     private var filtered: [OpenRouter.Model] {
         let q = search.trimmingCharacters(in: .whitespaces)
-        let list = q.isEmpty ? settings.openRouterModels
-            : settings.openRouterModels.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
-        return list.filter { $0.id == settings.openRouterModel } + list.filter { $0.id != settings.openRouterModel }
+        let list = q.isEmpty ? models
+            : models.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
+        return list.filter { $0.id == selected } + list.filter { $0.id != selected }
     }
 }

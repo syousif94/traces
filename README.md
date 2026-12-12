@@ -16,7 +16,7 @@ built on the open-source tscircuit packages and not an official tscircuit produc
 - Live schematic, PCB, 3D and code views; drag, rotate, place vias and route by touch
 - Real parts from JLCPCB with their symbols and footprints
 - Gerber, drill, BOM and pick-and-place export; every project is a plain folder with its own git history
-- Claude (your Anthropic API key) or any tool-calling model through OpenRouter; MCP server on the Mac
+- AI Proxy (sign in by email, pay as you go), Claude (your Anthropic API key) or any tool-calling model through OpenRouter (your key); MCP server on the Mac
 
 ## Install
 

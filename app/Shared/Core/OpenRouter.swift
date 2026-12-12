@@ -43,10 +43,13 @@ enum OpenRouter {
         var errorDescription: String? { message }
     }
 
-    /// Every model OpenRouter lists that can call tools, by name.
-    static func toolModels() async throws -> [Model] {
+    /// Every model OpenRouter (or an OpenRouter-compatible server such as AI Proxy, with its key) lists
+    /// that can call tools, by name.
+    static func toolModels(base: String = base, key: String? = nil) async throws -> [Model] {
         struct List: Decodable { let data: [Listed] }
-        let (data, resp) = try await URLSession.shared.data(from: URL(string: "\(base)/models")!)
+        var req = URLRequest(url: URL(string: "\(base)/models")!)
+        if let key { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        let (data, resp) = try await URLSession.shared.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError(message: "OpenRouter \(http.statusCode): \(String(data: data, encoding: .utf8) ?? "")")
         }

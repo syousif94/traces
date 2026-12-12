@@ -99,7 +99,7 @@ struct StartView: View {
             HStack {
                 providerMenu
                 if !hasKey {
-                    Button("Add a key") { showSettings = true }.font(.footnote).buttonStyle(.plain).foregroundStyle(palette.accent)
+                    Button(AppSettings.shared.provider == "aiproxy" ? "Sign in" : "Add a key") { showSettings = true }.font(.footnote).buttonStyle(.plain).foregroundStyle(palette.accent)
                 }
                 Spacer()
                 Button(action: startWithPrompt) {
@@ -120,11 +120,15 @@ struct StartView: View {
         let settings = AppSettings.shared
         return Menu {
             Picker("Model", selection: Binding(get: { settings.provider }, set: { settings.provider = $0 })) {
+                Text("AI Proxy").tag("aiproxy")
                 Text("Claude (Anthropic API)").tag("anthropic")
-                Text("OpenRouter").tag("openrouter")
+                Text("My OpenRouter key").tag("openrouter")
             }
         } label: {
-            Text(settings.label(provider: settings.provider)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 4) {
+                if settings.provider == "aiproxy", AIProxy.shared.isTest { AIProxyTestBadge() }
+                Text(settings.label(provider: settings.provider)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
         }
         .menuStyle(.button).buttonStyle(.plain).fixedSize()
         .task { await settings.loadOpenRouterModels() }

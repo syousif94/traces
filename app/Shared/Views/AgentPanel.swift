@@ -13,6 +13,7 @@ struct AgentPanel: View {
     @State private var speech = SpeechInput()
     @State private var pendingSend: Task<Void, Never>?
     @State private var showDiff = false
+    @State private var showManage = false
     /// Tool and thinking rows that are open.
     @State private var expanded: Set<String> = []
     private var session: AgentSession { doc.agent }
@@ -51,6 +52,7 @@ struct AgentPanel: View {
             input
         }
         .sheet(isPresented: $showDiff) { ReviewDiffSheet(doc: doc) }
+        .sheet(isPresented: $showManage) { ManageAccountSheet() }
     }
 
     /// Just the chat controls, as in Nurby: new chat (and the cost) on the left, history and
@@ -102,6 +104,14 @@ struct AgentPanel: View {
                         }
                     }
                 }
+            } else if session.provider == "aiproxy" {
+                let settings = AppSettings.shared
+                let ids = settings.aiProxyModels.map(\.id)
+                let quick = ([settings.aiProxyModel] + (AIProxy.shared.isTest ? [AIProxy.echoModel] : []) + settings.recentOpenRouterModels
+                             + OpenRouter.suggested(settings.aiProxyModels)).filter { !$0.isEmpty && (ids.isEmpty || ids.contains($0)) }
+                Section(AIProxy.shared.isTest ? "AI Proxy (Test server)" : "AI Proxy") {
+                    ForEach(quick.indices.filter { quick.firstIndex(of: quick[$0]) == $0 }.map { quick[$0] }, id: \.self) { aiProxyButton($0) }
+                }
             } else {
                 let settings = AppSettings.shared
                 let recent = settings.recentOpenRouterModels
@@ -111,13 +121,15 @@ struct AgentPanel: View {
             }
             Divider()
             Picker("Provider", selection: Binding(get: { session.provider }, set: { session.setProvider($0) })) {
+                Text("AI Proxy").tag("aiproxy")
                 Text("Claude (Anthropic API)").tag("anthropic")
-                Text("OpenRouter").tag("openrouter")
+                Text("My OpenRouter key").tag("openrouter")
             }
             .pickerStyle(.menu)
             if let openSettings { Button("All models…", systemImage: "list.bullet", action: openSettings) }
         } label: {
             HStack(spacing: 4) {
+                if session.provider == "aiproxy", AIProxy.shared.isTest { AIProxyTestBadge() }
                 Text(session.modelLabel).lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
             }
@@ -128,6 +140,16 @@ struct AgentPanel: View {
         .menuStyle(.button).buttonStyle(.plain).fixedSize()
         .accessibilityLabel("Model")
         .task { await AppSettings.shared.loadOpenRouterModels() }
+        .task(id: session.provider) { if session.provider == "aiproxy" { await AppSettings.shared.loadAIProxyModels() } }
+    }
+
+    private func aiProxyButton(_ id: String) -> some View {
+        let settings = AppSettings.shared
+        let name = id == AIProxy.echoModel ? "Echo (test, free)" : settings.openRouterName(id)
+        return Button { settings.aiProxyModel = id } label: {
+            if settings.aiProxyModel == id { Label(name, systemImage: "checkmark") } else { Text(name) }
+            if let p = settings.aiProxyInfo(id)?.price { Text(p.label) }
+        }
     }
 
     /// The running cost of this thread; tap for the token breakdown.
@@ -168,11 +190,11 @@ struct AgentPanel: View {
                 Image(systemName: "key.horizontal.fill").font(.system(size: 30)).foregroundStyle(palette.accent)
                     .frame(width: 68, height: 68).background(palette.accent.opacity(0.14), in: .circle)
                 Text("Design by describing it").font(.title3.weight(.bold))
-                Text("The agent edits this board's tscircuit code with the same tools you use, on a branch you review. It runs on Claude with your Anthropic API key, or on any tool-calling model through OpenRouter.")
+                Text("The agent edits this board's tscircuit code with the same tools you use, on a branch you review. Sign in to AI Proxy to pay as you go, or use your own Anthropic or OpenRouter key.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let openSettings {
                     Button(action: openSettings) {
-                        Label("Add an API key", systemImage: "plus").font(.subheadline.weight(.semibold))
+                        Label(session.provider == "aiproxy" ? "Sign in to AI Proxy" : "Add an API key", systemImage: "plus").font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 18).frame(height: 40)
                             .background(palette.accent, in: .capsule).foregroundStyle(.white)
                     }
@@ -192,6 +214,18 @@ struct AgentPanel: View {
                     .buttonStyle(.plain)
                 }
             }
+        }
+    }
+
+    /// AI Proxy refusals: signed out → Sign in (in Settings); payment or the daily limit → Manage account.
+    @ViewBuilder private func proxyAction(_ i: AgentSession.Item) -> some View {
+        let signedIn = AIProxy.shared.signedIn
+        if i.proxyStatus == 401, !signedIn, let openSettings {
+            Button("Sign in", systemImage: "person.crop.circle", action: openSettings)
+                .font(.footnote.weight(.semibold)).buttonStyle(.bordered).buttonBorderShape(.capsule)
+        } else if [402, 429].contains(i.proxyStatus), signedIn {
+            Button("Manage account", systemImage: "creditcard") { showManage = true }
+                .font(.footnote.weight(.semibold)).buttonStyle(.bordered).buttonBorderShape(.capsule)
         }
     }
 
@@ -216,8 +250,11 @@ struct AgentPanel: View {
             .contentShape(.rect)
             .contextMenu { copyButton(i.text) }
         case .error:
-            Label(i.text, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warning).font(.callout)
-                .contextMenu { copyButton(i.text) }
+            VStack(alignment: .leading, spacing: 8) {
+                Label(i.text, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warning).font(.callout)
+                    .contextMenu { copyButton(i.text) }
+                proxyAction(i)
+            }
         case .thinking:
             thinkingRow(i)
         case .tool:

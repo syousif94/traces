@@ -4,11 +4,13 @@
 //!   placement, agent), the agent's pending branch (an overlay committed to `agent/<slug>`), and git.
 //! - [`tools`]: the typed tool registry. The in-app agent and the Mac MCP server both call it.
 //! - [`agent::Agent`]: the tool-calling loop with Claude (Anthropic API) and OpenRouter providers.
+//! - [`aiproxy`]: the AI Proxy sign-in (connect URL and callback); the proxy itself is the OpenRouter provider.
 //! - [`EngineHost`]: implemented in Swift; runs the embedded tscircuit engine and the renderers.
 
 uniffi::setup_scaffolding!();
 
 pub mod agent;
+pub mod aiproxy;
 pub mod circuit;
 pub mod diff;
 pub mod git;
@@ -29,6 +31,10 @@ pub enum CoreError {
     Network(String),
     #[error("model: {0}")]
     Model(String),
+    /// A model server answered with an error status. `code` is the OpenAI-shaped `error.code`
+    /// (AI Proxy: `payment_required`, `daily_limit`), `message` the server's own words.
+    #[error("model: HTTP {status}: {message}")]
+    Http { status: u16, code: String, message: String },
 }
 
 impl From<std::io::Error> for CoreError {

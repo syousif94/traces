@@ -24,6 +24,9 @@ final class AgentSession {
         var live = false
         /// The model call that produced this text (or, with no text, this step's first tool call).
         var usage: Usage? = nil
+        /// Errors: the HTTP status when AI Proxy refused the call (401 signed out, 402 payment, 429 daily
+        /// limit), so the row can offer Sign in or Manage account. 0 otherwise.
+        var proxyStatus = 0
     }
 
     /// A saved thread, for the history menu.
@@ -115,6 +118,10 @@ final class AgentSession {
     func send(_ message: String? = nil) {
         let text = (message ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !running, let doc = document, let agent else { return }
+        if provider == "aiproxy", !AIProxy.shared.signedIn {
+            items.append(Item(id: UUID().uuidString, kind: .error, text: "Sign in to AI Proxy to use the agent.", proxyStatus: 401))
+            return
+        }
         draft = ""
         running = true
         lastRequest = text
@@ -193,7 +200,17 @@ final class AgentSession {
             }
         case "error":
             endThinking()
-            items.append(Item(id: UUID().uuidString, kind: .error, text: ev["message"] as? String ?? "error"))
+            let status = (ev["status"] as? NSNumber)?.intValue ?? 0
+            if provider == "aiproxy", [401, 402, 429].contains(status) {
+                // The server's own words ("Add a card…", "Daily limit reached…").
+                let detail = ev["detail"] as? String ?? ""
+                let text = status == 401 ? "You're signed out of AI Proxy." : detail.isEmpty ? ev["message"] as? String ?? "error" : detail
+                items.append(Item(id: UUID().uuidString, kind: .error, text: text, proxyStatus: status))
+                // A revoked or invalid key: signed out.
+                if live, status == 401 { AIProxy.shared.signOut() }
+            } else {
+                items.append(Item(id: UUID().uuidString, kind: .error, text: ev["message"] as? String ?? "error"))
+            }
         case "done":
             endThinking()
             running = false
