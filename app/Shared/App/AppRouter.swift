@@ -1,0 +1,111 @@
+import Foundation
+
+/// What the manager needs of the app outside any one board: the library, the board on screen and a
+/// way to switch boards. `RootView` fills it in.
+@MainActor
+final class AppRouter {
+    static let shared = AppRouter()
+    var store: ProjectStore?
+    /// The board the studio is showing.
+    weak var document: DocumentModel?
+    /// Open a board folder in the studio (security-scoped? new?). Nothing back: it couldn't be opened.
+    var open: ((URL, Bool, Bool) -> DocumentModel?)?
+}
+
+/// The Swift side of `ManagerHost`: called by the Rust core on its own thread during a manager turn.
+/// Each call hops to the main actor and blocks the calling thread until it is done.
+final class AppManagerHost: ManagerHost, @unchecked Sendable {
+    private func blocking<T: Sendable>(_ fallback: T, _ work: @escaping @MainActor () async -> T) -> T {
+        precondition(!Thread.isMainThread, "ManagerHost must not be called on the main thread")
+        let box = Box(fallback)
+        let sem = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            box.value = await work()
+            sem.signal()
+        }
+        sem.wait()
+        return box.value
+    }
+
+    func boardsJson() -> String {
+        blocking("[]") {
+            let router = AppRouter.shared
+            router.store?.reload()
+            let open = router.document?.url.standardizedFileURL.path
+            let list: [[String: Any]] = (router.store?.items ?? []).map {
+                ["name": $0.name, "path": $0.url.path, "modified": Int($0.modified.timeIntervalSince1970), "open": $0.url.standardizedFileURL.path == open]
+            }
+            return (try? JSONSerialization.data(withJSONObject: list)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        }
+    }
+
+    func openBoard(name: String) -> String? {
+        blocking("the app isn't ready") {
+            let router = AppRouter.shared
+            router.store?.reload()
+            guard let item = router.store?.items.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+                return "no board called \(name); list_boards names them"
+            }
+            if router.document?.url.standardizedFileURL.path == item.url.standardizedFileURL.path { return nil }
+            return await Self.show(item.url, scoped: item.external, new: false)
+        }
+    }
+
+    func createBoard(name: String) -> String {
+        func json(_ o: [String: String]) -> String { (try? JSONSerialization.data(withJSONObject: o)).map { String(decoding: $0, as: UTF8.self) } ?? "{}" }
+        return blocking(json(["error": "the app isn't ready"])) {
+            guard let store = AppRouter.shared.store, let template = store.blankTemplate else { return json(["error": "no board template in the app"]) }
+            do {
+                let url = try store.create(from: template, name: name)
+                if let why = await Self.show(url, scoped: false, new: true) { return json(["error": why]) }
+                return json(["name": url.lastPathComponent])
+            } catch { return json(["error": error.localizedDescription]) }
+        }
+    }
+
+    /// Switch the studio to the board at `url` and wait until its engine has compiled it (a few
+    /// seconds at most), so the tools that follow see the board.
+    @MainActor private static func show(_ url: URL, scoped: Bool, new: Bool) async -> String? {
+        let scoped = scoped && url.startAccessingSecurityScopedResource()
+        guard let doc = AppRouter.shared.open?(url, scoped, new) else { return "couldn't open \(url.lastPathComponent)" }
+        let deadline = Date().addingTimeInterval(12)
+        while Date() < deadline, !doc.engineReady || doc.compiling || (doc.compileMs == nil && doc.compileErrors.isEmpty) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
+    }
+
+    func project() -> Project? { blocking(nil) { AppRouter.shared.document?.project } }
+
+    func engine() -> EngineHost? { blocking(nil) { AppRouter.shared.document?.host } }
+
+    func boardContext() -> String { blocking("") { AgentSession.manager.boardContext } }
+
+    func modelsJson() -> String {
+        blocking("[]") {
+            let list: [[String: Any]] = AppSettings.shared.workerModels.map { m in
+                var o: [String: Any] = ["id": m.id, "name": m.name, "vision": m.vision]
+                if let p = m.price { o["input"] = p.input; o["output"] = p.output }
+                return o
+            }
+            return (try? JSONSerialization.data(withJSONObject: list)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        }
+    }
+
+    func modelConfig(id: String) -> ModelConfig? {
+        blocking(nil) {
+            let settings = AppSettings.shared
+            if !id.isEmpty { return settings.modelConfig(worker: id) }
+            // The open board's own model, as its agent would use it with the manager off.
+            guard let doc = AppRouter.shared.document else { return nil }
+            let saved = doc.project.settings().provider
+            let provider = saved == "openai" ? "openrouter" : saved
+            return settings.hasKey(provider) ? settings.modelConfig(provider: provider) : nil
+        }
+    }
+}
+
+private final class Box<T>: @unchecked Sendable {
+    var value: T
+    init(_ v: T) { value = v }
+}

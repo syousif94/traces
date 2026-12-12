@@ -20,6 +20,14 @@ final class AppSettings {
     /// The last few OpenRouter models used, newest first (the agent header's quick menu).
     private(set) var recentOpenRouterModels: [String]
     var agentAPIEnabled: Bool { didSet { d.set(agentAPIEnabled, forKey: "agentAPIEnabled") } }
+    /// The manager: one chat across all boards, on its own (strongest) model, which delegates larger
+    /// jobs to the other models. Off: each board has its own agent and chats.
+    var managerEnabled: Bool { didSet { d.set(managerEnabled, forKey: "managerEnabled") } }
+    var managerProvider: String { didSet { d.set(managerProvider, forKey: "managerProvider") } }
+    /// The manager's model on each provider ("" on OpenRouter and AI Proxy: the one picked there).
+    var managerAnthropicModel: String { didSet { d.set(managerAnthropicModel, forKey: "managerAnthropicModel") } }
+    var managerOpenRouterModel: String { didSet { d.set(managerOpenRouterModel, forKey: "managerOpenRouterModel") } }
+    var managerAIProxyModel: String { didSet { d.set(managerAIProxyModel, forKey: "managerAIProxyModel") } }
 
     /// OpenRouter's tool-calling models, loaded once for names, prices and image support.
     private(set) var openRouterModels: [OpenRouter.Model] = []
@@ -39,8 +47,14 @@ final class AppSettings {
         recentOpenRouterModels = d.stringArray(forKey: "recentOpenRouterModels") ?? []
         // Before this was remembered: OpenRouter if that's the only key there is.
         let ak = Keychain.get("anthropic") ?? "", ok = Keychain.get("openrouter") ?? ""
-        provider = d.string(forKey: "provider") ?? (ak.isEmpty && !ok.isEmpty ? "openrouter" : "anthropic")
+        let first = d.string(forKey: "provider") ?? (ak.isEmpty && !ok.isEmpty ? "openrouter" : "anthropic")
+        provider = first
         agentAPIEnabled = d.object(forKey: "agentAPIEnabled") as? Bool ?? true
+        managerEnabled = d.object(forKey: "managerEnabled") as? Bool ?? true
+        managerProvider = d.string(forKey: "managerProvider") ?? first
+        managerAnthropicModel = d.string(forKey: "managerAnthropicModel") ?? "claude-fable-5-2"
+        managerOpenRouterModel = d.string(forKey: "managerOpenRouterModel") ?? ""
+        managerAIProxyModel = d.string(forKey: "managerAIProxyModel") ?? ""
     }
 
     private func rememberOpenRouterModel() {
@@ -50,7 +64,12 @@ final class AppSettings {
         d.set(recentOpenRouterModels, forKey: "recentOpenRouterModels")
     }
 
+    /// Testing: launched with `-anthropicBase http://127.0.0.1:<port>`, Claude calls go to a stand-in
+    /// server there (no key needed), so agent and manager turns can be scripted end to end.
+    static let anthropicBase = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["anthropicBase"] as? String
+
     func hasKey(_ provider: String) -> Bool {
+        if provider == "anthropic", Self.anthropicBase != nil { return true }
         if provider == "aiproxy" { return AIProxy.shared.signedIn }
         return !(provider == "openrouter" ? openRouterKey : anthropicKey).trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -118,27 +137,95 @@ final class AppSettings {
         openRouterInfo(id)?.shortName ?? id.split(separator: "/").last.map(String.init) ?? id
     }
 
-    func modelConfig(provider: String) -> ModelConfig {
+    /// The manager's model on `provider`.
+    func managerModel(provider: String) -> String {
+        switch provider {
+        case "openrouter": managerOpenRouterModel.isEmpty ? openRouterModel : managerOpenRouterModel
+        case "aiproxy": managerAIProxyModel.isEmpty ? aiProxyModel : managerAIProxyModel
+        default: managerAnthropicModel
+        }
+    }
+
+    func setManagerModel(_ id: String, provider: String) {
+        switch provider {
+        case "openrouter": managerOpenRouterModel = id
+        case "aiproxy": managerAIProxyModel = id
+        default: managerAnthropicModel = id
+        }
+    }
+
+    var managerConfig: ModelConfig { modelConfig(provider: managerProvider, model: managerModel(provider: managerProvider)) }
+
+    /// A model the manager can hand a task to.
+    struct WorkerModel {
+        /// "provider:model", as `modelConfig(worker:)` takes it.
+        let id: String
+        let name: String
+        let price: Price?
+        let vision: Bool
+    }
+
+    /// The models set up for use, a few per provider: what the manager's `list_models` shows.
+    var workerModels: [WorkerModel] {
+        var out: [WorkerModel] = []
+        if hasKey("anthropic") {
+            out += Price.claudeModels.map { WorkerModel(id: "anthropic:\($0.id)", name: $0.name, price: Price.claude($0.id), vision: true) }
+        }
+        func some(_ ids: [String]) -> [String] {
+            var seen: [String] = []
+            for id in ids where !id.isEmpty && !seen.contains(id) { seen.append(id) }
+            return Array(seen.prefix(6))
+        }
+        if hasKey("aiproxy") {
+            let ids = some([aiProxyModel] + OpenRouter.suggested(aiProxyModels) + recentOpenRouterModels.filter { id in aiProxyModels.contains { $0.id == id } })
+            out += ids.map { WorkerModel(id: "aiproxy:\($0)", name: "\(openRouterName($0)) (AI Proxy)", price: aiProxyInfo($0)?.price, vision: aiProxyInfo($0)?.acceptsImages ?? true) }
+        }
+        if hasKey("openrouter") {
+            let ids = some([openRouterModel] + recentOpenRouterModels + OpenRouter.suggested(openRouterModels))
+            out += ids.map { WorkerModel(id: "openrouter:\($0)", name: "\(openRouterName($0)) (OpenRouter)", price: openRouterInfo($0)?.price, vision: openRouterInfo($0)?.acceptsImages ?? true) }
+        }
+        return out
+    }
+
+    /// The settings for a `WorkerModel.id`, if its provider is set up.
+    func modelConfig(worker id: String) -> ModelConfig? {
+        guard let colon = id.firstIndex(of: ":") else { return nil }
+        let provider = String(id[..<colon]), model = String(id[id.index(after: colon)...])
+        guard ["anthropic", "openrouter", "aiproxy"].contains(provider), !model.isEmpty, hasKey(provider) else { return nil }
+        return modelConfig(provider: provider, model: model)
+    }
+
+    /// `model`: another model than the one picked for the provider (the manager's, a worker's).
+    func modelConfig(provider: String, model: String? = nil) -> ModelConfig {
         if provider == "aiproxy" {
             // The OpenRouter provider on the proxy's base URL with the proxy key.
             let proxy = AIProxy.shared
-            return ModelConfig(provider: "openrouter", baseUrl: proxy.baseURL, model: aiProxyModel, apiKey: proxy.account?.key ?? "",
-                               vision: aiProxyInfo(aiProxyModel)?.acceptsImages ?? true, effort: "")
+            let model = model ?? aiProxyModel
+            return ModelConfig(provider: "openrouter", baseUrl: proxy.baseURL, model: model, apiKey: proxy.account?.key ?? "",
+                               vision: aiProxyInfo(model)?.acceptsImages ?? true, effort: "")
         }
         if provider == "openrouter" {
             // Unknown image support counts as yes, as before the list loads.
-            return ModelConfig(provider: "openrouter", baseUrl: OpenRouter.base, model: openRouterModel, apiKey: openRouterKey,
-                               vision: openRouterInfo(openRouterModel)?.acceptsImages ?? true, effort: "")
+            let model = model ?? openRouterModel
+            return ModelConfig(provider: "openrouter", baseUrl: OpenRouter.base, model: model, apiKey: openRouterKey,
+                               vision: openRouterInfo(model)?.acceptsImages ?? true, effort: "")
         }
-        return ModelConfig(provider: "anthropic", baseUrl: "https://api.anthropic.com", model: anthropicModel, apiKey: anthropicKey, vision: true, effort: effort)
+        if let base = Self.anthropicBase {
+            return ModelConfig(provider: "anthropic", baseUrl: base, model: model ?? anthropicModel, apiKey: anthropicKey.isEmpty ? "local" : anthropicKey, vision: true, effort: effort)
+        }
+        return ModelConfig(provider: "anthropic", baseUrl: "https://api.anthropic.com", model: model ?? anthropicModel, apiKey: anthropicKey, vision: true, effort: effort)
     }
 
-    func label(provider: String) -> String {
-        if provider == "openrouter" { return openRouterModel.isEmpty ? "OpenRouter" : openRouterName(openRouterModel) }
-        if provider == "aiproxy" {
-            if aiProxyModel == AIProxy.echoModel { return "Echo" }
-            return aiProxyModel.isEmpty ? "AI Proxy" : openRouterName(aiProxyModel)
+    func label(provider: String, model: String? = nil) -> String {
+        if provider == "openrouter" {
+            let model = model ?? openRouterModel
+            return model.isEmpty ? "OpenRouter" : openRouterName(model)
         }
-        return Price.claudeName(anthropicModel).replacingOccurrences(of: "Claude ", with: "")
+        if provider == "aiproxy" {
+            let model = model ?? aiProxyModel
+            if model == AIProxy.echoModel { return "Echo" }
+            return model.isEmpty ? "AI Proxy" : openRouterName(model)
+        }
+        return Price.claudeName(model ?? anthropicModel).replacingOccurrences(of: "Claude ", with: "")
     }
 }

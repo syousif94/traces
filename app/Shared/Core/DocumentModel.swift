@@ -168,7 +168,7 @@ final class DocumentModel {
         project = try Project.open(path: url.path)
         name = project.name()
         host = AppEngineHost(document: self)
-        agent = AgentSession(document: self)
+        agent = AppSettings.shared.managerEnabled ? .manager : AgentSession(document: self)
         refreshFiles()
         openFile = project.entryPath()
         openTabs = [openFile]
@@ -205,6 +205,12 @@ final class DocumentModel {
         if thumbnailPending { saveThumbnail() }
         flushTouchCommit()
         if securityScoped { url.stopAccessingSecurityScopedResource() }
+    }
+
+    /// The manager was switched on or off: this board's panel shows the manager's chat or its own.
+    func resetAgent() {
+        guard !agent.running else { return }
+        agent = AppSettings.shared.managerEnabled ? .manager : AgentSession(document: self)
     }
 
     var showsAgentView: Bool { pendingChange != nil }
@@ -709,6 +715,7 @@ final class DocumentModel {
             lastOwnWrite = Date()
             _ = try project.acceptChange(message: msg)
             pushUndo(UndoEntry(label: "Accept agent change", files: before))
+            AgentSession.changeResolved(board: name, accepted: true)
         } catch { show(error) }
         refreshGit()
         refreshFiles()
@@ -718,6 +725,7 @@ final class DocumentModel {
 
     func discardAgentChange() async {
         try? project.discardChange()
+        AgentSession.changeResolved(board: name, accepted: false)
         refreshGit()
         refreshFiles()
         editorRevision += 1

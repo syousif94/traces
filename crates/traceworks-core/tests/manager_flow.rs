@@ -264,4 +264,10 @@ fn manager_delegates_reviews_and_keeps_state() {
     assert!(asked.contains("[~] Add the spare constant (esp32-s3-devboard)"), "{asked}");
     assert!(asked.contains("delegated chats in progress:\n  esp32-s3-devboard chat "));
     assert!(asked.contains("<board_notes>\nesp32-s3-devboard's AGENTS.md:\n- Spare constants live in scratch.ts.\n</board_notes>\n\nAnything new?"), "{asked}");
+
+    // Accepting the change closes the chat that waited for review.
+    manager.change_resolved("esp32-s3-devboard".into(), true);
+    let st: Value = serde_json::from_str(&manager.state_json()).unwrap();
+    assert_eq!(st["tasks"][0]["status"], "accepted");
+    assert!(st["log"].as_array().unwrap().last().unwrap().as_str().unwrap().ends_with("esp32-s3-devboard: the user accepted the pending change"));
 }

@@ -131,29 +131,39 @@ final class AgentAPI {
         case ("POST", let p) where p.hasPrefix("/v1/tools/"):
             return await callTool(String(p.dropFirst("/v1/tools/".count)), body: req.body)
         case ("GET", "/v1/agent"):
-            guard let doc = document else { return Self.noProject }
-            return .json(turn(doc.agent))
+            guard let agent = session else { return Self.noProject }
+            return .json(turn(agent))
         case ("POST", "/v1/agent"):
             return await ask(req)
         case ("POST", "/v1/agent/cancel"):
-            guard let doc = document else { return Self.noProject }
-            doc.agent.cancel()
-            return .json(["cancelled": doc.agent.running])
+            guard let agent = session else { return Self.noProject }
+            agent.cancel()
+            return .json(["cancelled": agent.running])
         case ("POST", "/v1/agent/new"):
-            guard let doc = document else { return Self.noProject }
-            guard !doc.agent.running else { return .error(409, "The agent is busy; cancel it first.") }
-            doc.agent.newThread()
+            guard let agent = session else { return Self.noProject }
+            guard !agent.running else { return .error(409, "The agent is busy; cancel it first.") }
+            agent.newThread()
             return .json(["ok": true])
         default:
             return .error(404, "No such endpoint: \(req.method) \(path). See GET /v1/help.")
         }
     }
 
+    /// Who answers `/v1/agent`: the manager when it is on (with or without a board open), else the
+    /// open board's own agent.
+    private var session: AgentSession? { AppSettings.shared.managerEnabled ? .manager : document?.agent }
+
     private static let noProject = HTTPResponse.error(409, "No project is open in Traces. Open one first.")
 
     private func status() -> [String: Any] {
-        guard let doc = document else { return ["project": NSNull(), "agent_running": false] }
+        let manager = AppSettings.shared.managerEnabled
+        guard let doc = document else {
+            var out: [String: Any] = ["project": NSNull(), "agent_running": manager && AgentSession.manager.running, "manager": manager]
+            if manager { out["agent_model"] = AgentSession.manager.modelLabel }
+            return out
+        }
         return [
+            "manager": manager,
             "project": doc.name,
             "path": doc.project.rootPath(),
             "branch": doc.branch,
@@ -168,12 +178,11 @@ final class AgentAPI {
     /// `POST /v1/agent {"message": "...", "wait": 600, "new_thread": false}`: runs a turn of the
     /// built-in agent, shown live in the app's agent panel, and returns its answer.
     private func ask(_ req: HTTPRequest) async -> HTTPResponse {
-        guard let doc = document else { return Self.noProject }
+        guard let agent = session else { return Self.noProject }
         let body = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
         guard let message = (body["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else {
             return .error(400, "Send JSON like {\"message\": \"Add a status LED on GPIO2\"}.")
         }
-        let agent = doc.agent!
         guard !agent.running else { return .error(409, "The agent is already working on something; wait for it (GET /v1/agent) or cancel it.") }
         if body["new_thread"] as? Bool == true { agent.newThread() }
         let wait = min(max((body["wait"] as? NSNumber)?.doubleValue ?? 600, 0), 1800)
@@ -196,8 +205,11 @@ final class AgentAPI {
         let items = start.map { Array(agent.items[$0...].dropFirst()) } ?? []
         let steps: [[String: Any]] = items.compactMap { i in
             switch i.kind {
-            case .text: ["type": "text", "text": i.text]
-            case .tool: ["type": "tool", "name": i.name, "args": i.args, "result": i.chip, "ok": i.ok, "running": i.running]
+            case .text: i.task == nil ? ["type": "text", "text": i.text] : ["type": "text", "text": i.text, "delegated": true]
+            case .tool:
+                // `delegated`: a step of the worker chat a manager's `delegate` call ran.
+                i.task == nil ? ["type": "tool", "name": i.name, "args": i.args, "result": i.chip, "ok": i.ok, "running": i.running]
+                    : ["type": "tool", "name": i.name, "args": i.args, "result": i.chip, "ok": i.ok, "running": i.running, "delegated": true]
             case .error: ["type": "error", "text": i.text]
             default: nil
             }
@@ -233,7 +245,7 @@ final class AgentAPI {
         "auth": "Authorization: Bearer <token> from ~/Library/Application Support/Traces/agent.json",
         "endpoints": [
             "GET /v1/status": "the open project, branch, DRC counts, whether the agent is busy",
-            "POST /v1/agent": "{message, wait?: seconds (default 600, max 1800), new_thread?: bool}: run Traces' built-in agent on the open project and return its answer; 202 with running: true if it outlasts wait",
+            "POST /v1/agent": "{message, wait?: seconds (default 600, max 1800), new_thread?: bool}: run a turn and return its answer; 202 with running: true if it outlasts wait. With the manager on (status.manager) this is the manager: it works with or without a project open, opens or creates boards itself and may delegate (those steps carry delegated: true). With it off, the open project's own agent",
             "GET /v1/agent": "the latest turn: request, steps (text and tool calls), summary, running",
             "POST /v1/agent/cancel": "stop the running turn",
             "POST /v1/agent/new": "start a new thread",

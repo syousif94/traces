@@ -3,6 +3,10 @@ import Observation
 
 /// The agent panel's state. The loop itself runs in the Rust core on a background thread; events
 /// stream back here as chips and text.
+///
+/// Two kinds: a board's own agent (one session per open board), and the manager (`AgentSession.manager`,
+/// one for the app): the same chat on the home screen and in every board, acting on whichever board
+/// the studio shows.
 @Observable @MainActor
 final class AgentSession {
     struct Item: Identifiable, Equatable {
@@ -27,6 +31,34 @@ final class AgentSession {
         /// Errors: the HTTP status when AI Proxy refused the call (401 signed out, 402 payment, 429 daily
         /// limit), so the row can offer Sign in or Manage account. 0 otherwise.
         var proxyStatus = 0
+        /// A delegated chat's step: the id of the manager's `delegate` call it belongs under.
+        var task: String? = nil
+    }
+
+    /// What the manager keeps between chats (`Manager.state_json`).
+    struct ManagerState: Equatable {
+        struct Todo: Identifiable, Equatable {
+            let id: Int
+            var text: String
+            var status: String
+            var board: String?
+            var chat: String?
+        }
+        struct Delegated: Identifiable, Equatable {
+            var id: String { board + "/" + chat }
+            var chat: String
+            var board: String
+            var title: String
+            var model: String
+            var status: String
+            var summary: String
+            var updated: Date
+        }
+        var todos: [Todo] = []
+        var tasks: [Delegated] = []
+        var log: [String] = []
+        var notes = ""
+        var openTodos: Int { todos.filter { $0.status != "done" }.count }
     }
 
     /// A saved thread, for the history menu.
@@ -37,7 +69,14 @@ final class AgentSession {
         var cost: Double?
     }
 
-    private weak var document: DocumentModel?
+    /// The manager's session: one chat for the whole app.
+    static let manager = AgentSession()
+    let isManager: Bool
+    private weak var ownDocument: DocumentModel?
+    /// The board this session acts on: its own, or for the manager the one the studio shows.
+    private var document: DocumentModel? { isManager ? AppRouter.shared.document : ownDocument }
+    private var core: Manager?
+    private(set) var managerState = ManagerState()
     /// Saved threads of this project, newest first (refreshed when the history menu opens and after each turn).
     private(set) var chats: [Chat] = []
     private var agent: Agent?
@@ -52,8 +91,21 @@ final class AgentSession {
     /// The last model call's usage, until the text or tool call it produced arrives.
     private var pendingUsage: Usage?
 
+    /// The manager. Its chats, todos, log and notes live in Application Support/Traces/manager.
+    private init() {
+        isManager = true
+        provider = AppSettings.shared.managerProvider
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Traces/manager", isDirectory: true)
+        let m = Manager(dir: dir.path, config: AppSettings.shared.managerConfig)
+        core = m
+        restore(from: m.uiEventsJson())
+        refreshChats()
+        refreshState()
+    }
+
     init(document: DocumentModel) {
-        self.document = document
+        isManager = false
+        ownDocument = document
         // Projects from before OpenRouter replaced the local OpenAI-compatible provider say "openai".
         let saved = document.project.settings().provider
         provider = saved == "openai" ? "openrouter" : saved
@@ -63,10 +115,24 @@ final class AgentSession {
         refreshChats()
     }
 
-    var modelLabel: String { AppSettings.shared.label(provider: provider) }
+    var modelLabel: String { AppSettings.shared.label(provider: provider, model: isManager ? model : nil) }
+
+    /// The model this session runs on.
+    var model: String { isManager ? AppSettings.shared.managerModel(provider: provider) : AppSettings.shared.model(provider: provider) }
+
+    func setModel(_ id: String) {
+        let settings = AppSettings.shared
+        if isManager { settings.setManagerModel(id, provider: provider); return }
+        switch provider {
+        case "openrouter": settings.openRouterModel = id
+        case "aiproxy": settings.aiProxyModel = id
+        default: settings.anthropicModel = id
+        }
+    }
 
     func setProvider(_ p: String) {
         provider = p
+        if isManager { AppSettings.shared.managerProvider = p; return }
         AppSettings.shared.provider = p
         guard let doc = document else { return }
         var s = doc.project.settings()
@@ -84,6 +150,7 @@ final class AgentSession {
 
     func newThread() {
         agent?.startNewThread()
+        core?.startNewThread()
         clear()
         refreshChats()
     }
@@ -97,7 +164,7 @@ final class AgentSession {
     }
 
     func refreshChats() {
-        guard let json = agent?.threadsJson(),
+        guard let json = core?.threadsJson() ?? agent?.threadsJson(),
               let arr = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else { return }
         chats = arr.compactMap { d in
             guard let id = d["id"] as? String, let title = d["title"] as? String else { return nil }
@@ -108,16 +175,43 @@ final class AgentSession {
 
     /// Continue a saved thread.
     func open(_ chat: Chat) {
-        guard !running, let json = agent?.openThread(id: chat.id) else { return }
+        guard !running, let json = core?.openThread(id: chat.id) ?? agent?.openThread(id: chat.id) else { return }
         clear()
         restore(from: json)
     }
 
-    func cancel() { agent?.cancel() }
+    func cancel() { agent?.cancel(); core?.cancel() }
+
+    func refreshState() {
+        guard let json = core?.stateJson(), let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
+        func s(_ d: [String: Any], _ k: String) -> String { d[k] as? String ?? "" }
+        var st = ManagerState()
+        st.todos = ((o["todos"] as? [[String: Any]]) ?? []).enumerated().map { i, d in
+            ManagerState.Todo(id: i, text: s(d, "text"), status: s(d, "status"), board: d["board"] as? String, chat: d["chat"] as? String)
+        }
+        st.tasks = ((o["tasks"] as? [[String: Any]]) ?? []).map { d in
+            ManagerState.Delegated(chat: s(d, "chat"), board: s(d, "board"), title: s(d, "title"), model: s(d, "model"), status: s(d, "status"),
+                                   summary: s(d, "summary"), updated: Date(timeIntervalSince1970: (d["updated"] as? NSNumber)?.doubleValue ?? 0))
+        }
+        st.log = o["log"] as? [String] ?? []
+        st.notes = o["notes"] as? String ?? ""
+        if st != managerState { managerState = st }
+    }
+
+    /// Tell the manager a board's pending change was accepted or discarded (it can't see that itself).
+    static func changeResolved(board: String, accepted: Bool) {
+        guard AppSettings.shared.managerEnabled else { return }
+        manager.core?.changeResolved(board: board, accepted: accepted)
+        manager.refreshState()
+    }
+
+    /// What the app is showing, for the model: the open board's state, or the home screen.
+    var boardContext: String { document.map(buildContext) ?? "home screen: no board is open" }
 
     func send(_ message: String? = nil) {
         let text = (message ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !running, let doc = document, let agent else { return }
+        let doc = document
+        guard !text.isEmpty, !running, isManager || (doc != nil && agent != nil) else { return }
         if provider == "aiproxy", !AIProxy.shared.signedIn {
             items.append(Item(id: UUID().uuidString, kind: .error, text: "Sign in to AI Proxy to use the agent.", proxyStatus: 401))
             return
@@ -125,29 +219,46 @@ final class AgentSession {
         draft = ""
         running = true
         lastRequest = text
-        doc.flushTouchCommit()
-        agent.setConfig(config: AppSettings.shared.modelConfig(provider: provider))
-        let context = buildContext(doc)
-        let host = doc.host!
+        // The core saves the message with the thread but doesn't send it back as an event.
+        items.append(Item(id: UUID().uuidString, kind: .user, text: text))
+        doc?.flushTouchCommit()
+        let context = boardContext
         let listener = Listener { [weak self] json in
             Task { @MainActor in
                 guard let ev = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
                 self?.handle(ev, live: true)
             }
         }
-        Task.detached(priority: .userInitiated) {
-            _ = try? agent.runTurn(message: text, context: context, host: host, listener: listener)
-            await MainActor.run { [weak self] in
-                self?.running = false
-                self?.refreshChats()
-                self?.document?.refreshGit()
-                self?.document?.refreshFiles()
+        let finish: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            self.running = false
+            self.refreshChats()
+            self.refreshState()
+            self.document?.refreshGit()
+            self.document?.refreshFiles()
+            self.document?.refreshPending()
+        }
+        if let core {
+            core.setConfig(config: AppSettings.shared.managerConfig)
+            Task.detached(priority: .userInitiated) {
+                _ = try? core.runTurn(message: text, context: context, host: AppManagerHost(), listener: listener)
+                await finish()
+            }
+        } else if let agent, let doc {
+            agent.setConfig(config: AppSettings.shared.modelConfig(provider: provider))
+            let host = doc.host!
+            Task.detached(priority: .userInitiated) {
+                _ = try? agent.runTurn(message: text, context: context, host: host, listener: listener)
+                await finish()
             }
         }
     }
 
     private func handle(_ ev: [String: Any], live: Bool) {
         let type = ev["type"] as? String ?? ""
+        let task = ev["task"] as? String
+        let before = items.count
+        defer { if task != nil, items.count > before { for i in before..<items.count { items[i].task = task } } }
         switch type {
         case "usage":
             let u = Self.usage(ev)
@@ -179,7 +290,7 @@ final class AgentSession {
             let t = ev["text"] as? String ?? ""
             items.append(Item(id: UUID().uuidString, kind: .text, text: t, usage: pendingUsage))
             pendingUsage = nil
-            lastSummary = t
+            if task == nil { lastSummary = t }
         case "tool_start":
             let id = ev["id"] as? String ?? UUID().uuidString
             items.append(Item(id: id, kind: .tool, text: "", name: ev["name"] as? String ?? "", args: ev["args"] as? String ?? "", running: live,
@@ -197,6 +308,9 @@ final class AgentSession {
             if live, let doc = document {
                 doc.refreshPending()
                 doc.refreshFiles()
+            }
+            if live, isManager, ["todo_write", "log_progress", "delegate", "update_agents_md", "create_board"].contains(ev["name"] as? String ?? "") {
+                refreshState()
             }
         case "error":
             endThinking()

@@ -86,20 +86,27 @@ struct StartView: View {
         }
     }
 
-    private var hasKey: Bool { AppSettings.shared.hasKey(AppSettings.shared.provider) }
+    /// The manager answers here when it is on; otherwise the box starts a new board with its own agent.
+    private var managed: Bool { AppSettings.shared.managerEnabled }
+    private var hasKey: Bool { AppSettings.shared.hasKey(managed ? AppSettings.shared.managerProvider : AppSettings.shared.provider) }
 
     private var promptCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Start with the agent", systemImage: "sparkles").font(.headline).foregroundStyle(palette.accent)
-            TextField("Describe a board — “an ESP32-S3 dev board with USB-C, a 3.3 V regulator and two status LEDs”", text: $prompt, axis: .vertical)
+            Label(managed ? "Ask the manager" : "Start with the agent", systemImage: "sparkles").font(.headline).foregroundStyle(palette.accent)
+            TextField(managed ? "Describe a board to start, or ask about the ones you have — “what's left on the sensor board?”"
+                              : "Describe a board — “an ESP32-S3 dev board with USB-C, a 3.3 V regulator and two status LEDs”", text: $prompt, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(2...5)
                 .focused($promptFocused)
                 .onSubmit(startWithPrompt)
             HStack {
-                providerMenu
+                if managed {
+                    Text("Manager · \(AgentSession.manager.modelLabel)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    providerMenu
+                }
                 if !hasKey {
-                    Button(AppSettings.shared.provider == "aiproxy" ? "Sign in" : "Add a key") { showSettings = true }.font(.footnote).buttonStyle(.plain).foregroundStyle(palette.accent)
+                    Button((managed ? AppSettings.shared.managerProvider : AppSettings.shared.provider) == "aiproxy" ? "Sign in" : "Add a key") { showSettings = true }.font(.footnote).buttonStyle(.plain).foregroundStyle(palette.accent)
                 }
                 Spacer()
                 Button(action: startWithPrompt) {
@@ -107,8 +114,12 @@ struct StartView: View {
                         .frame(width: 34, height: 34).background(prompt.isEmpty ? Color.gray : palette.accent, in: .circle)
                 }
                 .buttonStyle(.plain)
-                .disabled(prompt.isEmpty)
-                .accessibilityLabel("Start board")
+                .disabled(prompt.isEmpty || (managed && AgentSession.manager.running))
+                .accessibilityLabel(managed ? "Send to the manager" : "Start board")
+            }
+            if managed, !AgentSession.manager.items.isEmpty || AgentSession.manager.managerState.openTodos > 0 {
+                Divider()
+                ManagerHomeStatus(session: .manager)
             }
         }
         .padding(16)
@@ -200,6 +211,12 @@ struct StartView: View {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard hasKey else { showSettings = true; return }
+        if managed {
+            // The manager decides: it answers here, or opens or creates a board and works there.
+            AgentSession.manager.send(text)
+            prompt = ""
+            return
+        }
         guard let t = store.blankTemplate else { error = "No project template in the app bundle."; return }
         let name = text.split(separator: " ").prefix(4).joined(separator: "-").lowercased()
             .filter { $0.isLetter || $0.isNumber || $0 == "-" }

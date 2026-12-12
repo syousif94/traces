@@ -102,6 +102,16 @@ impl Manager {
         json!({"todos": self.todos(), "tasks": self.tasks(), "log": log, "notes": self.notes()}).to_string()
     }
 
+    /// The user accepted or discarded the pending change on `board`: logged, and the delegated chats
+    /// that were waiting for that review are closed, so the next turn's state says so.
+    pub fn change_resolved(&self, board: String, accepted: bool) {
+        let how = if accepted { "accepted" } else { "discarded" };
+        self.log(&format!("{board}: the user {how} the pending change"));
+        for t in self.tasks().iter().filter(|t| t["board"] == board.as_str() && is_open(t)) {
+            self.record_task(&board, t["chat"].as_str().unwrap_or(""), json!({"status": how}));
+        }
+    }
+
     /// Run one user turn to completion (blocking; call from a background thread). `context` is what
     /// the app is showing: the open board's state, or that the user is on the home screen.
     pub fn run_turn(&self, message: String, context: String, host: Arc<dyn ManagerHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
@@ -212,7 +222,7 @@ impl Manager {
             }
         }
         let now = agent::now_secs();
-        let live: Vec<Value> = self.tasks().into_iter().filter(|t| t["status"] != "done" && now.saturating_sub(t["updated"].as_u64().unwrap_or(0)) < 7 * 86400).take(6).collect();
+        let live: Vec<Value> = self.tasks().into_iter().filter(|t| is_open(t) && now.saturating_sub(t["updated"].as_u64().unwrap_or(0)) < 7 * 86400).take(6).collect();
         if !live.is_empty() {
             out.push("delegated chats in progress:".into());
             for t in &live {
@@ -259,6 +269,11 @@ impl Manager {
         *shown = key;
         Some(format!("{}'s AGENTS.md:\n{notes}", project.name()))
     }
+}
+
+/// A delegated chat that still needs something: running, waiting for review, stopped or failed.
+fn is_open(task: &Value) -> bool {
+    !matches!(task["status"].as_str().unwrap_or(""), "done" | "accepted" | "discarded")
 }
 
 fn boards(json: &str) -> Vec<Value> {
@@ -489,7 +504,7 @@ impl ManagerHarness<'_> {
                 // A finished item closes the chat it names.
                 for t in clean.iter().filter(|t| t["status"] == "done") {
                     if let Some(chat) = t["chat"].as_str() {
-                        for task in mgr.tasks().iter().filter(|x| x["chat"] == chat && x["status"] != "done" && (t["board"].is_null() || x["board"] == t["board"])) {
+                        for task in mgr.tasks().iter().filter(|x| x["chat"] == chat && is_open(x) && (t["board"].is_null() || x["board"] == t["board"])) {
                             mgr.record_task(task["board"].as_str().unwrap_or(""), chat, json!({"status": "done"}));
                         }
                     }

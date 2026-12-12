@@ -14,6 +14,7 @@ struct AgentPanel: View {
     @State private var pendingSend: Task<Void, Never>?
     @State private var showDiff = false
     @State private var showManage = false
+    @State private var showManagerState = false
     /// Tool and thinking rows that are open.
     @State private var expanded: Set<String> = []
     private var session: AgentSession { doc.agent }
@@ -25,7 +26,7 @@ struct AgentPanel: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: compact ? 8 : 10) {
                         if session.items.isEmpty { emptyState }
-                        if compact { compactItems } else { ForEach(session.items) { item($0) } }
+                        if compact { compactItems } else { ForEach(visibleItems) { row($0) } }
                         if session.running, session.items.last?.live != true {
                             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").foregroundStyle(Theme.muted) }
                                 .font(.callout).id("running")
@@ -53,6 +54,7 @@ struct AgentPanel: View {
         }
         .sheet(isPresented: $showDiff) { ReviewDiffSheet(doc: doc) }
         .sheet(isPresented: $showManage) { ManageAccountSheet() }
+        .sheet(isPresented: $showManagerState) { ManagerStateSheet(session: session) }
     }
 
     /// Just the chat controls, as in Nurby: new chat (and the cost) on the left, history and
@@ -65,6 +67,20 @@ struct AgentPanel: View {
                 .disabled(session.items.isEmpty || session.running)
             if session.total.promptTokens > 0 { threadCost }
             Spacer(minLength: 4)
+            if session.isManager {
+                Button { session.refreshState(); showManagerState = true } label: {
+                    HeaderIcon(symbol: "checklist")
+                        .overlay(alignment: .topTrailing) {
+                            let n = session.managerState.openTodos
+                            if n > 0 {
+                                Text("\(n)").font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.white)
+                                    .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16).background(palette.accent, in: .capsule)
+                                    .offset(x: 4, y: -2)
+                            }
+                        }
+                }
+                .buttonStyle(.plain).accessibilityLabel("Manager's todos and progress")
+            }
             Menu {
                 let others = session.chats
                 if others.isEmpty { Text("No saved chats yet") }
@@ -98,8 +114,8 @@ struct AgentPanel: View {
             if session.provider == "anthropic" {
                 Section("Claude model") {
                     ForEach(Price.claudeModels, id: \.id) { m in
-                        Button { AppSettings.shared.anthropicModel = m.id } label: {
-                            if AppSettings.shared.anthropicModel == m.id { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
+                        Button { session.setModel(m.id) } label: {
+                            if session.model == m.id { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
                             if let p = Price.claude(m.id) { Text(p.label) }
                         }
                     }
@@ -107,7 +123,7 @@ struct AgentPanel: View {
             } else if session.provider == "aiproxy" {
                 let settings = AppSettings.shared
                 let ids = settings.aiProxyModels.map(\.id)
-                let quick = ([settings.aiProxyModel] + (AIProxy.shared.isTest ? [AIProxy.echoModel] : []) + settings.recentOpenRouterModels
+                let quick = ([session.model] + (AIProxy.shared.isTest ? [AIProxy.echoModel] : []) + settings.recentOpenRouterModels
                              + OpenRouter.suggested(settings.aiProxyModels)).filter { !$0.isEmpty && (ids.isEmpty || ids.contains($0)) }
                 Section(AIProxy.shared.isTest ? "AI Proxy (Test server)" : "AI Proxy") {
                     ForEach(quick.indices.filter { quick.firstIndex(of: quick[$0]) == $0 }.map { quick[$0] }, id: \.self) { aiProxyButton($0) }
@@ -146,8 +162,8 @@ struct AgentPanel: View {
     private func aiProxyButton(_ id: String) -> some View {
         let settings = AppSettings.shared
         let name = id == AIProxy.echoModel ? "Echo (test, free)" : settings.openRouterName(id)
-        return Button { settings.aiProxyModel = id } label: {
-            if settings.aiProxyModel == id { Label(name, systemImage: "checkmark") } else { Text(name) }
+        return Button { session.setModel(id) } label: {
+            if session.model == id { Label(name, systemImage: "checkmark") } else { Text(name) }
             if let p = settings.aiProxyInfo(id)?.price { Text(p.label) }
         }
     }
@@ -178,8 +194,8 @@ struct AgentPanel: View {
 
     private func openRouterButton(_ id: String) -> some View {
         let settings = AppSettings.shared
-        return Button { settings.openRouterModel = id } label: {
-            if settings.openRouterModel == id { Label(settings.openRouterName(id), systemImage: "checkmark") } else { Text(settings.openRouterName(id)) }
+        return Button { session.setModel(id) } label: {
+            if session.model == id { Label(settings.openRouterName(id), systemImage: "checkmark") } else { Text(settings.openRouterName(id)) }
             if let p = settings.openRouterInfo(id)?.price { Text(p.label) }
         }
     }
@@ -204,7 +220,9 @@ struct AgentPanel: View {
             .frame(maxWidth: .infinity).padding(.vertical, 8)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Ask for a change to the board. Edits land on an agent branch you review as a diff.")
+                Text(session.isManager
+                     ? "The manager works across your boards: it makes small changes itself, hands larger jobs to other models and checks their work. Edits land on an agent branch you review as a diff."
+                     : "Ask for a change to the board. Edits land on an agent branch you review as a diff.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 ForEach(["Add ESD protection on the USB data lines", "Move the LEDs to the bottom edge", "Fix the DRC errors"], id: \.self) { s in
                     Button { session.send(s) } label: {
@@ -226,6 +244,24 @@ struct AgentPanel: View {
         } else if [402, 429].contains(i.proxyStatus), signedIn {
             Button("Manage account", systemImage: "creditcard") { showManage = true }
                 .font(.footnote.weight(.semibold)).buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+    }
+
+    /// A delegated chat's steps show while it runs, and afterwards when its `delegate` row is open.
+    private var visibleItems: [AgentSession.Item] {
+        let items = session.items
+        guard items.contains(where: { $0.task != nil }) else { return items }
+        let running = Set(items.filter { $0.kind == .tool && $0.running }.map(\.id))
+        return items.filter { i in i.task.map { running.contains($0) || expanded.contains($0) } ?? true }
+    }
+
+    /// A step of a delegated chat sits in from the manager's own, along a rule.
+    @ViewBuilder private func row(_ i: AgentSession.Item) -> some View {
+        if i.task != nil {
+            item(i).padding(.leading, 14)
+                .overlay(alignment: .leading) { Capsule().fill(.primary.opacity(0.14)).frame(width: 2) }
+        } else {
+            item(i)
         }
     }
 
@@ -406,14 +442,14 @@ struct AgentPanel: View {
                     })
                 }
             } else {
-                ForEach(g) { item($0) }
+                ForEach(g) { row($0) }
             }
         }
     }
 
     private func groupedItems() -> [[AgentSession.Item]] {
         var out: [[AgentSession.Item]] = []
-        for i in session.items {
+        for i in visibleItems {
             if i.kind == .tool, let last = out.last, last.first?.kind == .tool { out[out.count - 1].append(i) } else { out.append([i]) }
         }
         return out

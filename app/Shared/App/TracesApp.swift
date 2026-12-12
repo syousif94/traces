@@ -45,6 +45,8 @@ struct RootView: View {
         }
         .alert("Couldn't open project", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
         .task {
+            AppRouter.shared.store = store
+            AppRouter.shared.open = { url, scoped, new in openProject(url, scoped: scoped, new: new) }
             #if os(macOS)
             if AppSettings.shared.agentAPIEnabled { AgentAPI.shared.start() }
             #endif
@@ -68,16 +70,22 @@ struct RootView: View {
         StudioWorkspace(doc: doc, onClose: close)
     }
 
-    private func openProject(_ url: URL, scoped: Bool, prompt: String? = nil, new: Bool = false) {
+    @discardableResult
+    private func openProject(_ url: URL, scoped: Bool, prompt: String? = nil, new: Bool = false) -> DocumentModel? {
         do {
             let d = try DocumentModel(url: url, securityScoped: scoped)
             // New boards start on the schematic.
             if new { d.viewMode = .schematic }
             if let doc, doc !== d { doc.close() }
             doc = d
+            AppRouter.shared.document = d
             withAnimation(.push) { presented = true }
             if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
-        } catch { self.error = error.localizedDescription }
+            return d
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
     }
 
     private func close() {
@@ -91,6 +99,7 @@ struct RootView: View {
         guard doc === closing, !presented else { return }
         closing.close()
         doc = nil
+        AppRouter.shared.document = nil
         store.reload()
     }
 }

@@ -70,6 +70,7 @@ struct SettingsView: View {
                         Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account. The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
                     }
                 }
+                managerSection
                 if let doc {
                     Section {
                         Toggle("Network tools (parts and registry search)", isOn: $networkTools)
@@ -120,6 +121,37 @@ struct SettingsView: View {
 }
 
 extension SettingsView {
+    /// The manager: on or off, and the model it runs on.
+    @ViewBuilder var managerSection: some View {
+        Section {
+            Toggle("Manager", isOn: $settings.managerEnabled)
+                .onChange(of: settings.managerEnabled) { _, _ in AppRouter.shared.document?.resetAgent() }
+            if settings.managerEnabled {
+                Picker("Runs on", selection: $settings.managerProvider) {
+                    Text("AI Proxy").tag("aiproxy")
+                    Text("Claude (Anthropic API)").tag("anthropic")
+                    Text("My OpenRouter key").tag("openrouter")
+                }
+                .onChange(of: settings.managerProvider) { _, p in AgentSession.manager.provider = p }
+                if settings.managerProvider == "anthropic" {
+                    Picker("Model", selection: $settings.managerAnthropicModel) {
+                        ForEach(Price.claudeModels, id: \.id) { Text($0.name).tag($0.id) }
+                    }
+                } else {
+                    LabeledContent("Model", value: settings.label(provider: settings.managerProvider, model: settings.managerModel(provider: settings.managerProvider)))
+                }
+                if let p = settings.managerProvider == "anthropic" ? Price.claude(settings.managerAnthropicModel)
+                    : settings.openRouterInfo(settings.managerModel(provider: settings.managerProvider))?.price {
+                    LabeledContent("Price", value: p.label)
+                }
+            }
+        } header: { Text("Manager") } footer: {
+            Text(settings.managerEnabled
+                 ? "One chat for all your boards, on your strongest model. It makes small changes itself, hands larger jobs to the other models you have set up and checks their work, and keeps todos, a progress log and notes. Pick its model here or in the chat's model menu."
+                 : "Off: each board has its own agent and chats, on the model picked for it.")
+        }
+    }
+
     /// Sign in by email (browser sheet), then the account's spend and limit, Manage account and Sign out.
     @ViewBuilder var aiProxySection: some View {
         Section {
