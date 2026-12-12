@@ -12,8 +12,8 @@ struct DrawerPanel: View {
     @Binding var tab: DrawerTab
     var hide: () -> Void
     var hideSymbol = "sidebar.right"
-    /// Back to all projects: in the header only when the panels are along the bottom (the side
-    /// layout has its own button at the top left), as in Nurby.
+    /// Back to all projects: in the header when the panels are along the bottom (as in Nurby) and in
+    /// the Mac's sidebar; the iPad's side layout has its own button at the top left.
     var goHome: (() -> Void)? = nil
     var addPart: () -> Void
     var ask: () -> Void = {}

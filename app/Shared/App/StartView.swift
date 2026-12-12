@@ -74,7 +74,7 @@ struct StartView: View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Traces").font(.largeTitle.weight(.bold))
-                Text("Circuit boards you can talk to").font(.subheadline).foregroundStyle(.secondary)
+                Text("Let AI design your circuits").font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
             Button { showSettings = true } label: {

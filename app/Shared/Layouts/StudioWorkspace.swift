@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The board studio, laid out like Nurby's part studio on every device: the live view full-bleed,
-/// a back button (top left; in the drawer's header when the panels are along the bottom, as in Nurby),
+/// a back button (top left; in the drawer's header when the panels are along the bottom, as in Nurby,
+/// and on the Mac, where the sidebar runs up to the top of the window),
 /// one bar floating at the bottom (the Schematic / PCB / 3D / Code switcher, the view's
 /// tools, PCB layers, DRC and the panels button; drag it up or down to resize or hide the
 /// panels), and one sidebar on the right: the drawer (parts, layers, files, history) above the agent; the
@@ -60,11 +61,17 @@ struct StudioWorkspace: View {
     /// How much of the panels beside the one in view peeks in on each side.
     private let dockPeek: CGFloat = 16
     #if os(macOS)
-    /// Room for the window's traffic lights above the back button.
+    /// Room for the window's traffic lights above the selection card (the sidebar, on the right,
+    /// runs up to the top margin).
     private let topInset: CGFloat = 30
+    /// The back button sits in the drawer's header on the Mac in both layouts.
+    private let backInDrawer = true
     #else
     private let topInset: CGFloat = 0
+    private let backInDrawer = false
     #endif
+    /// The drawer's header has the back button (panels along the bottom, or the Mac's sidebar).
+    private var backInHeader: Bool { docked || backInDrawer }
 
     private var narrow: Bool { compact || (screen.width > 0 && screen.width < 700) }
     private var docked: Bool { layoutSize.height > layoutSize.width }
@@ -152,7 +159,7 @@ struct StudioWorkspace: View {
                 #endif
         }
         #if os(macOS)
-        .onAppear { MCPServer.shared.document = doc }
+        .onAppear { AgentAPI.shared.document = doc }
         #endif
     }
 
@@ -176,7 +183,10 @@ struct StudioWorkspace: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading) {
                 HStack(alignment: .top, spacing: 10) {
-                    if !docked { backButton }
+                    // Its own button only when the header that has it is away.
+                    if !docked && (!backInHeader || sidebarAway) {
+                        backButton.transition(.scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity))
+                    }
                     if showsSelectionCard {
                         NumberInputBar(doc: doc, vertical: true)
                             .frame(width: 350, alignment: .leading)
@@ -191,10 +201,11 @@ struct StudioWorkspace: View {
             if !docked { Color.clear.frame(width: max(sideCover - insets.trailing, 0)).allowsHitTesting(false) }
         }
         .animation(.snappy(duration: 0.25), value: doc.selection)
+        .animation(.snappy(duration: 0.3), value: sidebarAway)
     }
 
-    /// Back to all projects: its own glass button at the top left (side layout only; along the
-    /// bottom it sits in the drawer's header). As in Nurby.
+    /// Back to all projects: its own glass button at the top left (side layout on iPad, or on the
+    /// Mac while the sidebar is away; otherwise it sits in the drawer's header). As in Nurby.
     private var backButton: some View {
         Button(action: onClose) {
             Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
@@ -295,7 +306,7 @@ struct StudioWorkspace: View {
     private var editor: some View {
         DrawerPanel(doc: doc, tab: $drawerTab, hide: hide,
                     hideSymbol: docked ? "rectangle.bottomhalf.inset.filled" : "sidebar.right",
-                    goHome: docked ? onClose : nil,
+                    goHome: backInHeader ? onClose : nil,
                     addPart: openLibrary, ask: { ask("") }, openSettings: { showSettings = true })
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
@@ -330,7 +341,6 @@ struct StudioWorkspace: View {
             .frame(width: sidebarWidth)
             .overlay(alignment: .leading) { slideHandle.offset(x: -margin - 6) }
             .padding(margin)
-            .padding(.top, topInset)
             .offset(x: sidebarOffset)
         }
         .ignoresSafeArea(.container, edges: .trailing)   // to the screen edge, past `cameraStrip`

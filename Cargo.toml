@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/traceworks-core", "crates/uniffi-bindgen", "crates/traceworks-mcp"]
+members = ["crates/traceworks-core", "crates/uniffi-bindgen"]
 
 [workspace.package]
 edition = "2024"

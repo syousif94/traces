@@ -7,7 +7,7 @@ all: engine core project mac ios
 engine:            ## Bundle the tscircuit packages into app/Shared/Resources/engine.js
 	cd engine && bun install && bun build.ts
 
-core:              ## Build the Rust core XCFramework, Swift bindings and MCP helper
+core:              ## Build the Rust core XCFramework, and Swift bindings
 	./scripts/build-xcframework.sh
 
 project:           ## Generate app/Traces.xcodeproj

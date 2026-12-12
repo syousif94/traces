@@ -222,7 +222,9 @@ struct CommitDetail: View {
                 Button("Restore board") { Task { await doc.restore(commit: commit, path: nil); dismiss() } }
             }
         }
+        #if os(macOS)
         .frame(minWidth: 560, minHeight: 460)
+        #endif
         .task { diffs = (try? doc.project.commitDiff(id: commit.id)) ?? [] }
     }
 }
@@ -423,7 +425,9 @@ struct DRCSheet: View {
                 ToolbarItem(placement: .primaryAction) { Button("Ask agent to fix") { doc.agent.send("Fix the DRC errors."); dismiss() }.disabled(doc.drcErrors == 0) }
             }
         }
+        #if os(macOS)
         .frame(minWidth: 520, minHeight: 420)
+        #endif
     }
 }
 

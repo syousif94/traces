@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Build traceworks-core for iOS device, iOS simulator and macOS (Apple silicon), generate the Swift
 # bindings, and package app/TraceworksCore.xcframework + app/Shared/Generated/traceworks_core.swift.
-# Also builds the traceworks-mcp stdio helper for the Mac app bundle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -10,7 +9,6 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 for t in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do
   cargo build -p traceworks-core --lib --release --target "$t"
 done
-cargo build -p traceworks-mcp --release --target aarch64-apple-darwin
 
 GEN=target/uniffi-swift
 rm -rf "$GEN" && mkdir -p "$GEN"
@@ -28,7 +26,6 @@ xcodebuild -create-xcframework \
   -library target/aarch64-apple-darwin/release/libtraceworks_core.a -headers "$HDRS" \
   -output app/TraceworksCore.xcframework
 
-mkdir -p app/Shared/Generated app/Mac/Helpers
+mkdir -p app/Shared/Generated
 cp "$GEN"/traceworks_core.swift app/Shared/Generated/
-cp target/aarch64-apple-darwin/release/traceworks-mcp app/Mac/Helpers/
-echo "Built app/TraceworksCore.xcframework, app/Shared/Generated/traceworks_core.swift, app/Mac/Helpers/traceworks-mcp"
+echo "Built app/TraceworksCore.xcframework and app/Shared/Generated/traceworks_core.swift"

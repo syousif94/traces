@@ -1,5 +1,5 @@
 //! The tool registry. Each tool is declared once with a JSON Schema and a permission class; the
-//! in-app agent and the Mac MCP server both call [`call`]. Write tools only ever touch the agent
+//! in-app agent and the Mac agent API both call [`call`]. Write tools only ever touch the agent
 //! branch (the project's overlay); main changes only when the user accepts.
 
 use crate::circuit;
@@ -562,7 +562,7 @@ mod tests {
     }
 }
 
-/// The registry as JSON for UIs and MCP: `[{name, description, input_schema, class}]`.
+/// The registry as JSON for UIs and the agent API: `[{name, description, input_schema, class}]`.
 #[uniffi::export]
 pub fn tools_json() -> String {
     let v: Vec<Value> = registry()

@@ -81,13 +81,14 @@ struct SettingsView: View {
                 }
                 #if os(macOS)
                 Section {
-                    Toggle("Run MCP server", isOn: $settings.mcpEnabled)
-                        .onChange(of: settings.mcpEnabled) { _, on in if on { MCPServer.shared.start() } else { MCPServer.shared.stop() } }
-                    if settings.mcpEnabled {
-                        Text(MCPServer.shared.helperCommand).font(Theme.mono(12)).textSelection(.enabled)
+                    Toggle("Run local agent API", isOn: $settings.agentAPIEnabled)
+                        .onChange(of: settings.agentAPIEnabled) { _, on in if on { AgentAPI.shared.start() } else { AgentAPI.shared.stop() } }
+                    if settings.agentAPIEnabled {
+                        LabeledContent("Address", value: AgentAPI.shared.url ?? "starting…")
+                        Text(AgentAPI.example).font(Theme.mono(11)).textSelection(.enabled)
                     }
-                } header: { Text("MCP") } footer: {
-                    Text("Lets Claude Code or Claude Desktop drive the open project with the same tools as the built-in agent. Add the command above as a stdio MCP server.")
+                } header: { Text("Agent API") } footer: {
+                    Text("A local HTTP server for other agents and scripts on this Mac: send a request to Traces' own agent (POST /v1/agent) or call its tools directly. The address and token are in ~/Library/Application Support/Traces/agent.json. Changes land on the agent branch for you to review.")
                 }
                 #endif
                 Section {
@@ -112,7 +113,9 @@ struct SettingsView: View {
             .task(id: proxy.server) { await proxy.refreshStatus() }
             .sheet(isPresented: $showManage) { ManageAccountSheet() }
         }
+        #if os(macOS)
         .frame(minWidth: 480, minHeight: 560)
+        #endif
     }
 }
 

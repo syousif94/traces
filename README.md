@@ -16,7 +16,7 @@ built on the open-source tscircuit packages and not an official tscircuit produc
 - Live schematic, PCB, 3D and code views; drag, rotate, place vias and route by touch
 - Real parts from JLCPCB with their symbols and footprints
 - Gerber, drill, BOM and pick-and-place export; every project is a plain folder with its own git history
-- AI Proxy (sign in by email, pay as you go), Claude (your Anthropic API key) or any tool-calling model through OpenRouter (your key); MCP server on the Mac
+- AI Proxy (sign in by email, pay as you go), Claude (your Anthropic API key) or any tool-calling model through OpenRouter (your key); a local agent API on the Mac
 
 ## Install
 
@@ -30,8 +30,7 @@ built on the open-source tscircuit packages and not an official tscircuit produc
 | Path | What |
 |---|---|
 | `engine/` | Bun bundle of the real tscircuit packages (`tscircuit`, `@tscircuit/eval`, `@tscircuit/checks`, Gerber/BOM/PnP converters) → `app/Shared/Resources/engine.js`, run in a hidden WKWebView. Jobs: `compile`, `drc`, `export`. |
-| `crates/traceworks-core/` | Rust core (UniFFI → `TraceworksCore.xcframework`): agent loop, 17-tool registry, Claude + OpenRouter providers, search/replace diff applier, git (libgit2), agent branches, placement writer, MCP request handler. |
-| `crates/traceworks-mcp/` | Standalone stdio ↔ unix-socket relay (the Mac app also does this itself with `--mcp`). |
+| `crates/traceworks-core/` | Rust core (UniFFI → `TraceworksCore.xcframework`): agent loop, 17-tool registry, Claude + OpenRouter providers, search/replace diff applier, git (libgit2), agent branches, placement writer, `call_tool` for the agent API. |
 | `app/Shared/` | SwiftUI app: native PCB / schematic / 3D renderers, code editor with diff review, agent panel, parts library, and one Nurby-style studio layout for Mac, iPad and iPhone (`Layouts/StudioWorkspace.swift`). |
 | `templates/blank/` | What new boards start from: an empty board. |
 | `templates/esp32-s3-devboard/` | The demo board (added to the library on first launch, or from "ESP32-S3 demo"): ESP32-S3-WROOM-1-N8R8, two USB-C ports (native USB and a CH340C UART with auto-program), AMS1117-3.3, all real JLCPCB parts, with `part-notes.json`. |
@@ -60,7 +59,7 @@ Launch arguments for testing: `-newFromTemplate` (creates and opens a project fr
 - **Part notes**: `part-notes.json` in each project holds what each part is for, its datasheet and a line per pin. The parts list shows the purpose under each part and a picture of its 3D package once downloaded (the part's `cadModel` OBJ, cached in Application Support/Traces/Models); the ⓘ sheet lists every pin with its net and note, and *Describe with AI* asks the agent to fill them in.
 - **Real parts** (Add a part, a sheet): JLCPCB search via tscircuit's jlcsearch index; choosing one fetches its EasyEDA symbol/footprint natively and converts it in the engine (`easyeda` job, tscircuit's own converter, as `tsci import` does) into `imports/<Part>.tsx` with pin labels and `supplierPartNumbers.jlcpcb`.
 - **Touch edits** (drag, number input with expressions and `vars.ts` variables, rotate, place part/via, route) rewrite source literals, or `manual-edits.json` where there are none; they auto-commit after 10 s idle. Undo/redo cover touch edits.
-- **MCP** (Mac, Settings → MCP): `claude mcp add traces -- /Applications/Traces.app/Contents/MacOS/Traces --mcp` exposes the same tools for the open project. The app binary relays stdio to the app's socket, so the bundle has a single executable to sign. (`crates/traceworks-mcp` is the same relay as a standalone binary.)
+- **Agent API** (Mac, Settings → Agent API, `App/AgentAPI.swift`): an HTTP server on `127.0.0.1:47617` (next free port if taken) for other agents and scripts. The URL and a bearer token are in `~/Library/Application Support/Traces/agent.json` (0600); requests with an `Origin` header are refused. It acts on the open project: `POST /v1/agent {message, wait?, new_thread?}` runs a turn of the built-in agent (shown live in the panel) and returns its steps and summary (202 while still running; poll `GET /v1/agent`); `GET /v1/tools` and `POST /v1/tools/<name>` call the tool registry directly; `GET /v1/status`, `POST /v1/agent/cancel`, `POST /v1/agent/new`, `GET /v1/help`. Writes land on the agent branch for review, as the built-in agent's do.
 
 ## Release
 

@@ -2,7 +2,7 @@
 //!
 //! - [`project::Project`]: one open project folder. Owns every write to it (code editor, touch
 //!   placement, agent), the agent's pending branch (an overlay committed to `agent/<slug>`), and git.
-//! - [`tools`]: the typed tool registry. The in-app agent and the Mac MCP server both call it.
+//! - [`tools`]: the typed tool registry. The in-app agent and the Mac agent API both call it.
 //! - [`agent::Agent`]: the tool-calling loop with Claude (Anthropic API) and OpenRouter providers.
 //! - [`aiproxy`]: the AI Proxy sign-in (connect URL and callback); the proxy itself is the OpenRouter provider.
 //! - [`EngineHost`]: implemented in Swift; runs the embedded tscircuit engine and the renderers.
@@ -11,10 +11,10 @@ uniffi::setup_scaffolding!();
 
 pub mod agent;
 pub mod aiproxy;
+pub mod api;
 pub mod circuit;
 pub mod diff;
 pub mod git;
-pub mod mcp;
 pub mod project;
 pub mod tools;
 

@@ -1,8 +1,8 @@
 import Foundation
 
-/// The Swift side of `EngineHost`: called by the Rust core (agent loop, MCP) on its own threads.
+/// The Swift side of `EngineHost`: called by the Rust core (agent loop, agent API) on its own threads.
 /// Each call hops to the main actor and blocks the calling Rust thread until the job finishes.
-/// Never called on the main thread (the agent runs detached; MCP has its own threads).
+/// Never called on the main thread (the agent runs detached; the agent API calls tools detached).
 final class AppEngineHost: EngineHost, @unchecked Sendable {
     private weak var document: DocumentModel?
 

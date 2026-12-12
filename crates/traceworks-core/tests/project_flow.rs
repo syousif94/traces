@@ -148,6 +148,7 @@ fn tools_report_and_query() {
     assert!(all.text.contains("\"components\""));
     let d = tools::call(&p, &FixtureHost, "run_drc", &serde_json::json!({}), "x");
     assert_eq!(d.chip, "0 issues");
-    let mcp = traceworks_core::mcp::mcp_handle(p.clone(), Arc::new(FixtureHost), r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into()).unwrap();
-    assert!(mcp.contains("set_placement"));
+    assert!(traceworks_core::tools::tools_json().contains("set_placement"));
+    let api = traceworks_core::api::call_tool(p.clone(), Arc::new(FixtureHost), "run_drc".into(), "{}".into());
+    assert!(api.contains("\"chip\":\"0 issues\""), "{api}");
 }

@@ -46,7 +46,7 @@ struct RootView: View {
         .alert("Couldn't open project", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
         .task {
             #if os(macOS)
-            if AppSettings.shared.mcpEnabled { MCPServer.shared.start() }
+            if AppSettings.shared.agentAPIEnabled { AgentAPI.shared.start() }
             #endif
             // UI-test / demo hook: open a project folder given on the command line.
             if let i = CommandLine.arguments.firstIndex(of: "-open"), i + 1 < CommandLine.arguments.count {

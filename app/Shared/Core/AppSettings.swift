@@ -19,7 +19,7 @@ final class AppSettings {
     var provider: String { didSet { d.set(provider, forKey: "provider") } }
     /// The last few OpenRouter models used, newest first (the agent header's quick menu).
     private(set) var recentOpenRouterModels: [String]
-    var mcpEnabled: Bool { didSet { d.set(mcpEnabled, forKey: "mcpEnabled") } }
+    var agentAPIEnabled: Bool { didSet { d.set(agentAPIEnabled, forKey: "agentAPIEnabled") } }
 
     /// OpenRouter's tool-calling models, loaded once for names, prices and image support.
     private(set) var openRouterModels: [OpenRouter.Model] = []
@@ -40,7 +40,7 @@ final class AppSettings {
         // Before this was remembered: OpenRouter if that's the only key there is.
         let ak = Keychain.get("anthropic") ?? "", ok = Keychain.get("openrouter") ?? ""
         provider = d.string(forKey: "provider") ?? (ak.isEmpty && !ok.isEmpty ? "openrouter" : "anthropic")
-        mcpEnabled = d.object(forKey: "mcpEnabled") as? Bool ?? true
+        agentAPIEnabled = d.object(forKey: "agentAPIEnabled") as? Bool ?? true
     }
 
     private func rememberOpenRouterModel() {
