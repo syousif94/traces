@@ -48,11 +48,13 @@ pub trait AgentListener: Send + Sync {
     fn on_event(&self, event_json: String);
 }
 
-struct Thread {
-    id: String,
-    messages: Vec<Value>,
+pub(crate) struct Thread {
+    pub(crate) id: String,
+    pub(crate) messages: Vec<Value>,
     /// What the panel shows: user messages, text, tool chips. Replayed when the panel opens.
-    ui: Vec<Value>,
+    pub(crate) ui: Vec<Value>,
+    /// The last turn's closing words, cut short: what the manager reads instead of the whole chat.
+    pub(crate) summary: String,
 }
 
 #[derive(uniffi::Object)]
@@ -63,17 +65,22 @@ pub struct Agent {
     cancel: AtomicBool,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn threads_dir(project: &Project) -> std::path::PathBuf {
-    std::path::Path::new(&project.root_path()).join(".traceworks/threads")
+/// Where a project folder keeps its chats.
+pub(crate) fn threads_dir(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".traceworks/threads")
 }
 
-/// The saved threads, most recently changed last: (path, modified seconds).
-fn thread_files(project: &Project) -> Vec<(std::path::PathBuf, u64)> {
-    let Ok(rd) = std::fs::read_dir(threads_dir(project)) else { return vec![] };
+fn project_threads(project: &Project) -> std::path::PathBuf {
+    threads_dir(std::path::Path::new(&project.root_path()))
+}
+
+/// The saved threads in `dir`, most recently changed last: (path, modified seconds).
+pub(crate) fn thread_files(dir: &std::path::Path) -> Vec<(std::path::PathBuf, u64)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
     let mut files: Vec<_> = rd
         .flatten()
         .map(|e| e.path())
@@ -88,32 +95,320 @@ fn thread_files(project: &Project) -> Vec<(std::path::PathBuf, u64)> {
     files
 }
 
-fn load_thread(path: &std::path::Path) -> Option<Thread> {
+pub(crate) fn load_thread(path: &std::path::Path) -> Option<Thread> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     Some(Thread {
         id: v["id"].as_str()?.to_string(),
         messages: v["messages"].as_array().cloned().unwrap_or_default(),
         ui: v["ui"].as_array().cloned().unwrap_or_default(),
+        summary: v["summary"].as_str().unwrap_or("").to_string(),
     })
 }
 
-fn load_latest_thread(project: &Project) -> Option<Thread> {
-    load_thread(&thread_files(project).pop()?.0)
+pub(crate) fn new_thread() -> Thread {
+    Thread { id: format!("{}", now_secs()), messages: vec![], ui: vec![], summary: String::new() }
 }
 
-fn new_thread() -> Thread {
-    Thread { id: format!("{}", now_secs()), messages: vec![], ui: vec![] }
+/// A new thread whose id no saved thread in `dir` has (ids are the second they were made).
+pub(crate) fn new_thread_in(dir: &std::path::Path) -> Thread {
+    let mut th = new_thread();
+    let base = th.id.clone();
+    let mut n = 2;
+    while dir.join(format!("{}.json", th.id)).exists() {
+        th.id = format!("{base}-{n}");
+        n += 1;
+    }
+    th
 }
 
-fn system_prompt() -> String {
-    format!("{SYSTEM}\n\n# tscircuit reference\n\n{REFERENCE}")
+pub(crate) fn save_thread(dir: &std::path::Path, th: &Thread) {
+    let _ = std::fs::create_dir_all(dir);
+    let v = json!({"id": th.id, "summary": th.summary, "messages": th.messages, "ui": th.ui});
+    let _ = std::fs::write(dir.join(format!("{}.json", th.id)), serde_json::to_string(&v).unwrap_or_default());
+}
+
+/// The saved threads in `dir`, newest first: `[{"id", "title", "updated", "summary", "cost"?}]` (`updated`:
+/// seconds since 1970; `title`: the first message; `cost`: the sum of the costs the server reported).
+pub(crate) fn threads_list(dir: &std::path::Path) -> Vec<Value> {
+    thread_files(dir)
+        .into_iter()
+        .rev()
+        .filter_map(|(path, updated)| {
+            let th = load_thread(&path)?;
+            let first = th.ui.iter().find(|e| e["type"] == "user")?["text"].as_str()?.trim().to_string();
+            let costs: Vec<f64> = th.ui.iter().filter(|e| e["type"] == "usage").filter_map(|e| e["cost"].as_f64()).collect();
+            let mut v = json!({"id": th.id, "title": cut_line(&first, 80), "updated": updated, "summary": th.summary});
+            if !costs.is_empty() {
+                v["cost"] = json!(costs.iter().sum::<f64>());
+            }
+            Some(v)
+        })
+        .collect()
+}
+
+/// The board's own `AGENTS.md` (conventions the manager keeps), cut to what a prompt should carry.
+pub(crate) fn board_notes(root: &std::path::Path) -> String {
+    let text = std::fs::read_to_string(root.join("AGENTS.md")).unwrap_or_default();
+    cut(text.trim(), NOTES_MAX)
+}
+
+/// What an AGENTS.md may hold: it rides along in prompts.
+pub(crate) const NOTES_MAX: usize = 8000;
+
+pub(crate) fn system_prompt(notes: &str) -> String {
+    let mut s = format!("{SYSTEM}\n\n# tscircuit reference\n\n{REFERENCE}");
+    if !notes.trim().is_empty() {
+        s.push_str(&format!("\n\n# This board's notes (AGENTS.md)\n\n{notes}"));
+    }
+    s
+}
+
+pub(crate) fn reference() -> &'static str {
+    REFERENCE
+}
+
+/// What a loop runs its tool calls through: the board's tools for the built-in agent and for
+/// workers, those plus the manager's own for the manager.
+pub(crate) trait Harness {
+    fn tool_defs(&self) -> Vec<Value>;
+    /// Run one tool call. `emit(event, keep)` shows an event under this call while it runs (a
+    /// delegated chat's steps); `keep` also saves it in the thread.
+    fn call(&mut self, id: &str, name: &str, args: &Value, emit: &mut dyn FnMut(Value, bool)) -> ToolOutput;
+}
+
+/// The board's tool registry on one project.
+pub(crate) struct BoardHarness<'a> {
+    pub project: &'a Project,
+    pub host: &'a dyn EngineHost,
+    /// Names the agent branch if this run makes the first write.
+    pub slug_hint: String,
+}
+
+pub(crate) fn board_tool_defs() -> Vec<Value> {
+    tools::registry().into_iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema})).collect()
+}
+
+impl Harness for BoardHarness<'_> {
+    fn tool_defs(&self) -> Vec<Value> {
+        board_tool_defs()
+    }
+    fn call(&mut self, _id: &str, name: &str, args: &Value, _emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
+        tools::call(self.project, self.host, name, args, &self.slug_hint)
+    }
+}
+
+/// How a loop ended.
+pub(crate) struct Outcome {
+    pub summary: String,
+    pub stopped: bool,
+    pub calls: usize,
+    /// The last `compile` and `run_drc` results ("0 errors"), when the loop ran them.
+    pub compile: Option<String>,
+    pub drc: Option<String>,
+}
+
+/// An event as the thread keeps it: snapshots go to the panel live but aren't saved.
+fn kept(mut ev: Value) -> Value {
+    if let Some(o) = ev.as_object_mut() {
+        o.remove("image");
+    }
+    ev
+}
+
+/// The tool-calling loop: model calls and tool calls until the model answers without tools, the
+/// call limit is reached or `cancel` is set. The caller has already added the user's message to
+/// `th`. `emit(event, keep)` receives every event; kept ones are also saved in `th.ui`.
+pub(crate) fn run_loop(
+    th: &mut Thread,
+    config: &ModelConfig,
+    system: &str,
+    cancel: &AtomicBool,
+    harness: &mut dyn Harness,
+    emit: &mut dyn FnMut(&Value, bool),
+) -> Result<Outcome> {
+    let tool_defs = harness.tool_defs();
+    let (mut calls, mut need_compile, mut need_drc, mut reminders) = (0usize, false, false, 0);
+    let (mut last_compile, mut last_drc) = (None, None);
+    let mut summary = String::new();
+    let mut stopped = false;
+    macro_rules! say {
+        ($ev:expr) => {{
+            let ev: Value = $ev;
+            emit(&ev, true);
+            th.ui.push(kept(ev));
+        }};
+    }
+
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            stopped = true;
+            break;
+        }
+        let mut thought = String::new();
+        let reply = {
+            let mut on_thinking = |piece: &str| {
+                thought.push_str(piece);
+                emit(&json!({"type": "thinking_delta", "text": piece}), false);
+            };
+            match config.provider.as_str() {
+                "openrouter" | "openai" => openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking),
+                _ => anthropic_send(config, system, &tool_defs, &th.messages, &mut on_thinking),
+            }
+        };
+        let thought = thought.trim();
+        if !thought.is_empty() {
+            say!(json!({"type": "thinking", "text": thought}));
+        }
+        let (content, stop_reason, usage) = match reply {
+            Ok(r) => r,
+            Err(e) => {
+                let mut ev = json!({"type": "error", "message": e.to_string()});
+                // HTTP errors carry the status, code and the server's own message, so the panel can
+                // act on AI Proxy's 401 (signed out), 402 (payment) and 429 (daily limit).
+                if let CoreError::Http { status, code, message } = &e {
+                    ev["status"] = json!(status);
+                    ev["code"] = json!(code);
+                    ev["detail"] = json!(message);
+                }
+                say!(ev);
+                drop_documents(&mut th.messages);
+                return Err(e);
+            }
+        };
+        say!(usage);
+        // Tool calls whose arguments arrived cut off or as broken JSON: marked by the provider, not run.
+        let mut content = content;
+        let mut cut_calls = std::collections::HashSet::new();
+        for b in content.iter_mut() {
+            if b.get("_cut").is_some() {
+                b.as_object_mut().map(|o| o.remove("_cut"));
+                cut_calls.insert(b["id"].as_str().unwrap_or("").to_string());
+            }
+        }
+        th.messages.push(json!({"role": "assistant", "content": content.clone()}));
+        let mut turn_text = String::new();
+        for b in &content {
+            if b["type"] == "text" {
+                let t = b["text"].as_str().unwrap_or("").trim();
+                if !t.is_empty() {
+                    turn_text.push_str(t);
+                    say!(json!({"type": "text", "text": t}));
+                }
+            }
+        }
+        let uses: Vec<&Value> = content.iter().filter(|b| b["type"] == "tool_use").collect();
+        if uses.is_empty() {
+            if stop_reason == "refusal" {
+                say!(json!({"type": "error", "message": "The model declined this request."}));
+            }
+            if (need_compile || need_drc) && reminders < 2 && stop_reason != "refusal" {
+                reminders += 1;
+                let what = if need_compile { "compile (then run_drc if placement or routing changed)" } else { "run_drc" };
+                th.messages.push(json!({"role": "user", "content": [{"type": "text", "text": format!("[harness] You changed the design but have not verified it. Call {what} before finishing, then give your summary.")}]}));
+                continue;
+            }
+            summary = turn_text;
+            break;
+        }
+        let mut results = Vec::new();
+        for u in uses {
+            let id = u["id"].as_str().unwrap_or("").to_string();
+            let name = u["name"].as_str().unwrap_or("").to_string();
+            let args = u["input"].clone();
+            if calls >= MAX_TOOL_CALLS || cancel.load(Ordering::SeqCst) {
+                results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": true, "content": "not run: tool-call limit for this turn reached"}));
+                continue;
+            }
+            calls += 1;
+            if cut_calls.contains(&id) {
+                let why = if stop_reason == "max_tokens" { " because the reply reached its output limit" } else { "" };
+                let msg = format!("Not run: this {name} call's arguments were cut off{why} or were not valid JSON, so nothing was written. \
+                                   Send less per call: write a long file as a short create_file, then add the rest with edit_file.");
+                say!(json!({"type": "tool_start", "id": id, "name": name, "args": "", "input": ""}));
+                say!(json!({"type": "tool_end", "id": id, "name": name, "chip": "cut off", "ok": false, "result": msg}));
+                results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": true, "content": msg}));
+                continue;
+            }
+            let input = cut(&serde_json::to_string_pretty(&args).unwrap_or_default(), 4000);
+            say!(json!({"type": "tool_start", "id": id, "name": name, "args": brief_args(&name, &args), "input": input}));
+            let out: ToolOutput = {
+                let ui = &mut th.ui;
+                harness.call(&id, &name, &args, &mut |ev, keep| {
+                    emit(&ev, keep);
+                    if keep {
+                        ui.push(kept(ev));
+                    }
+                })
+            };
+            if !out.is_error {
+                if out.wrote {
+                    need_compile = true;
+                }
+                if out.placement || name == "autoroute" {
+                    need_drc = true;
+                }
+                if name == "compile" || name == "autoroute" {
+                    need_compile = false;
+                    last_compile = Some(out.chip.clone());
+                }
+                if name == "run_drc" {
+                    need_drc = false;
+                    last_drc = Some(out.chip.clone());
+                }
+                // Another board: what was owed on the last one is no longer checkable here.
+                if name == "open_board" || name == "create_board" {
+                    (need_compile, need_drc) = (false, false);
+                }
+            }
+            let mut end = json!({"type": "tool_end", "id": id, "name": name, "chip": out.chip, "ok": !out.is_error, "result": cut(&out.text, 4000)});
+            // The picture goes to the panel now but isn't kept in the saved thread (it is committed with the board).
+            if let Some(png) = &out.image_png {
+                end["image"] = json!(base64::engine::general_purpose::STANDARD.encode(png));
+            }
+            say!(end);
+            let mut blocks = vec![json!({"type": "text", "text": out.text})];
+            if let Some(png) = &out.image_png {
+                if config.vision {
+                    blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(png)}}));
+                } else {
+                    blocks[0] = json!({"type": "text", "text": "snapshot rendered, but this model has no vision; rely on run_drc and query_circuit"});
+                }
+            }
+            if let Some((pdf, title)) = &out.document_pdf {
+                blocks.push(json!({"type": "document", "title": title,
+                                   "source": {"type": "base64", "media_type": "application/pdf", "data": base64::engine::general_purpose::STANDARD.encode(pdf)}}));
+            }
+            results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": out.is_error, "content": blocks}));
+        }
+        th.messages.push(json!({"role": "user", "content": results}));
+        if calls >= MAX_TOOL_CALLS {
+            let msg = format!("I've used the {MAX_TOOL_CALLS} tool calls allowed in one turn. Reply \"continue\" to let me keep going, or review the diff so far.");
+            say!(json!({"type": "text", "text": msg}));
+            summary = msg;
+            break;
+        }
+    }
+    if stopped {
+        say!(json!({"type": "text", "text": "Stopped."}));
+    }
+    drop_documents(&mut th.messages);
+    if !summary.trim().is_empty() {
+        th.summary = cut(summary.trim(), 600);
+    }
+    Ok(Outcome { summary, stopped, calls, compile: last_compile, drc: last_drc })
+}
+
+/// The user's message as the model gets it, under the app's state.
+pub(crate) fn user_message(message: &str, context: &str) -> Value {
+    let text = if context.trim().is_empty() { message.to_string() } else { format!("<app_context>\n{context}\n</app_context>\n\n{message}") };
+    json!({"role": "user", "content": [{"type": "text", "text": text}]})
 }
 
 #[uniffi::export]
 impl Agent {
     #[uniffi::constructor]
     pub fn new(project: Arc<Project>, config: ModelConfig) -> Arc<Self> {
-        let thread = load_latest_thread(&project).unwrap_or_else(new_thread);
+        let thread = thread_files(&project_threads(&project)).pop().and_then(|(p, _)| load_thread(&p)).unwrap_or_else(new_thread);
         Arc::new(Agent { project, config: Mutex::new(config), thread: Mutex::new(thread), cancel: AtomicBool::new(false) })
     }
 
@@ -127,34 +422,18 @@ impl Agent {
     }
 
     pub fn start_new_thread(&self) {
-        *self.thread.lock().unwrap() = new_thread();
+        *self.thread.lock().unwrap() = new_thread_in(&project_threads(&self.project));
     }
 
-    /// The saved threads, newest first, as JSON: `[{"id", "title", "updated", "cost"?}]` (`updated`:
-    /// seconds since 1970; `title`: the first message; `cost`: the sum of the costs the server reported).
+    /// The saved threads, newest first, as JSON (see [`threads_list`]).
     pub fn threads_json(&self) -> String {
-        let list: Vec<Value> = thread_files(&self.project)
-            .into_iter()
-            .rev()
-            .filter_map(|(path, updated)| {
-                let th = load_thread(&path)?;
-                let first = th.ui.iter().find(|e| e["type"] == "user")?["text"].as_str()?.trim().to_string();
-                let costs: Vec<f64> = th.ui.iter().filter(|e| e["type"] == "usage").filter_map(|e| e["cost"].as_f64()).collect();
-                let mut v = json!({"id": th.id, "title": cut_line(&first, 80), "updated": updated});
-                if !costs.is_empty() {
-                    v["cost"] = json!(costs.iter().sum::<f64>());
-                }
-                Some(v)
-            })
-            .collect();
-        serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())
+        serde_json::to_string(&threads_list(&project_threads(&self.project))).unwrap_or_else(|_| "[]".into())
     }
 
     /// Make a saved thread the current one (later turns continue it). Returns its panel history, or
     /// nothing when there is no such thread.
     pub fn open_thread(&self, id: String) -> Option<String> {
-        let path = threads_dir(&self.project).join(format!("{id}.json"));
-        let th = load_thread(&path)?;
+        let th = load_thread(&project_threads(&self.project).join(format!("{id}.json")))?;
         let ui = serde_json::to_string(&th.ui).unwrap_or_else(|_| "[]".into());
         *self.thread.lock().unwrap() = th;
         Some(ui)
@@ -169,187 +448,24 @@ impl Agent {
     pub fn run_turn(&self, message: String, context: String, host: Arc<dyn EngineHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
         self.cancel.store(false, Ordering::SeqCst);
         let config = self.config.lock().unwrap().clone();
-        let emit = |ev: Value, ui: &mut Vec<Value>| {
-            listener.on_event(ev.to_string());
-            if ev["type"] != "done" {
-                ui.push(ev);
-            }
-        };
         let mut th = self.thread.lock().unwrap();
         let th = &mut *th;
-        let user_ev = json!({"type": "user", "text": message});
-        th.ui.push(user_ev);
-        let text = if context.trim().is_empty() { message.clone() } else { format!("<app_context>\n{context}\n</app_context>\n\n{message}") };
-        th.messages.push(json!({"role": "user", "content": [{"type": "text", "text": text}]}));
-
-        let tool_defs: Vec<Value> = tools::registry()
-            .into_iter()
-            .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema}))
-            .collect();
-        let system = system_prompt();
-        let (mut calls, mut need_compile, mut need_drc, mut reminders) = (0usize, false, false, 0);
-        let mut summary = String::new();
-        let mut stopped = false;
-
-        loop {
-            if self.cancel.load(Ordering::SeqCst) {
-                stopped = true;
-                break;
-            }
-            let mut thought = String::new();
-            let mut on_thinking = |piece: &str| {
-                thought.push_str(piece);
-                listener.on_event(json!({"type": "thinking_delta", "text": piece}).to_string());
-            };
-            let reply = match config.provider.as_str() {
-                "openrouter" | "openai" => openrouter_send(&config, &system, &tool_defs, &th.messages, &mut on_thinking),
-                _ => anthropic_send(&config, &system, &tool_defs, &th.messages, &mut on_thinking),
-            };
-            let thought = thought.trim();
-            if !thought.is_empty() {
-                emit(json!({"type": "thinking", "text": thought}), &mut th.ui);
-            }
-            let (content, stop_reason, usage) = match reply {
-                Ok(r) => r,
-                Err(e) => {
-                    let mut ev = json!({"type": "error", "message": e.to_string()});
-                    // HTTP errors carry the status, code and the server's own message, so the panel can
-                    // act on AI Proxy's 401 (signed out), 402 (payment) and 429 (daily limit).
-                    if let CoreError::Http { status, code, message } = &e {
-                        ev["status"] = json!(status);
-                        ev["code"] = json!(code);
-                        ev["detail"] = json!(message);
-                    }
-                    emit(ev, &mut th.ui);
-                    drop_documents(&mut th.messages);
-                    self.save(th);
-                    return Err(e);
-                }
-            };
-            emit(usage, &mut th.ui);
-            // Tool calls whose arguments arrived cut off or as broken JSON: marked by the provider, not run.
-            let mut content = content;
-            let mut cut_calls = std::collections::HashSet::new();
-            for b in content.iter_mut() {
-                if b.get("_cut").is_some() {
-                    b.as_object_mut().map(|o| o.remove("_cut"));
-                    cut_calls.insert(b["id"].as_str().unwrap_or("").to_string());
-                }
-            }
-            th.messages.push(json!({"role": "assistant", "content": content.clone()}));
-            let mut turn_text = String::new();
-            for b in &content {
-                if b["type"] == "text" {
-                    let t = b["text"].as_str().unwrap_or("").trim();
-                    if !t.is_empty() {
-                        turn_text.push_str(t);
-                        emit(json!({"type": "text", "text": t}), &mut th.ui);
-                    }
-                }
-            }
-            let uses: Vec<&Value> = content.iter().filter(|b| b["type"] == "tool_use").collect();
-            if uses.is_empty() {
-                if stop_reason == "refusal" {
-                    emit(json!({"type": "error", "message": "The model declined this request."}), &mut th.ui);
-                }
-                if (need_compile || need_drc) && reminders < 2 && stop_reason != "refusal" {
-                    reminders += 1;
-                    let what = if need_compile { "compile (then run_drc if placement or routing changed)" } else { "run_drc" };
-                    th.messages.push(json!({"role": "user", "content": [{"type": "text", "text": format!("[harness] You changed the design but have not verified it. Call {what} before finishing, then give your summary.")}]}));
-                    continue;
-                }
-                summary = turn_text;
-                break;
-            }
-            let mut results = Vec::new();
-            let slug_hint = message.clone();
-            for u in uses {
-                let id = u["id"].as_str().unwrap_or("").to_string();
-                let name = u["name"].as_str().unwrap_or("").to_string();
-                let args = u["input"].clone();
-                if calls >= MAX_TOOL_CALLS || self.cancel.load(Ordering::SeqCst) {
-                    results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": true, "content": "not run: tool-call limit for this turn reached"}));
-                    continue;
-                }
-                calls += 1;
-                if cut_calls.contains(&id) {
-                    let why = if stop_reason == "max_tokens" { " because the reply reached its output limit" } else { "" };
-                    let msg = format!("Not run: this {name} call's arguments were cut off{why} or were not valid JSON, so nothing was written. \
-                                       Send less per call: write a long file as a short create_file, then add the rest with edit_file.");
-                    emit(json!({"type": "tool_start", "id": id, "name": name, "args": "", "input": ""}), &mut th.ui);
-                    emit(json!({"type": "tool_end", "id": id, "name": name, "chip": "cut off", "ok": false, "result": msg}), &mut th.ui);
-                    results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": true, "content": msg}));
-                    continue;
-                }
-                let input = cut(&serde_json::to_string_pretty(&args).unwrap_or_default(), 4000);
-                emit(json!({"type": "tool_start", "id": id, "name": name, "args": brief_args(&name, &args), "input": input}), &mut th.ui);
-                let out: ToolOutput = tools::call(&self.project, host.as_ref(), &name, &args, &slug_hint);
-                if !out.is_error {
-                    if out.wrote {
-                        need_compile = true;
-                    }
-                    if out.placement || name == "autoroute" {
-                        need_drc = true;
-                    }
-                    if name == "compile" || name == "autoroute" {
-                        need_compile = false;
-                    }
-                    if name == "run_drc" {
-                        need_drc = false;
-                    }
-                }
-                let end = json!({"type": "tool_end", "id": id, "name": name, "chip": out.chip, "ok": !out.is_error, "result": cut(&out.text, 4000)});
-                // The picture goes to the panel now but isn't kept in the saved thread (it is committed with the board).
-                let mut live = end.clone();
-                if let Some(png) = &out.image_png {
-                    live["image"] = json!(base64::engine::general_purpose::STANDARD.encode(png));
-                }
-                listener.on_event(live.to_string());
-                th.ui.push(end);
-                let mut blocks = vec![json!({"type": "text", "text": out.text})];
-                if let Some(png) = &out.image_png {
-                    if config.vision {
-                        blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(png)}}));
-                    } else {
-                        blocks[0] = json!({"type": "text", "text": "snapshot rendered, but this model has no vision; rely on run_drc and query_circuit"});
-                    }
-                }
-                if let Some((pdf, title)) = &out.document_pdf {
-                    blocks.push(json!({"type": "document", "title": title,
-                                       "source": {"type": "base64", "media_type": "application/pdf", "data": base64::engine::general_purpose::STANDARD.encode(pdf)}}));
-                }
-                results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": out.is_error, "content": blocks}));
-            }
-            th.messages.push(json!({"role": "user", "content": results}));
-            if calls >= MAX_TOOL_CALLS {
-                let msg = format!("I've used the {MAX_TOOL_CALLS} tool calls allowed in one turn. Reply \"continue\" to let me keep going, or review the diff so far.");
-                emit(json!({"type": "text", "text": msg}), &mut th.ui);
-                summary = msg;
-                break;
-            }
-        }
-        if stopped {
-            emit(json!({"type": "text", "text": "Stopped."}), &mut th.ui);
-        }
-        listener.on_event(json!({"type": "done", "summary": summary, "stopped": stopped}).to_string());
-        drop_documents(&mut th.messages);
-        self.save(th);
-        Ok(summary)
-    }
-}
-
-impl Agent {
-    fn save(&self, th: &Thread) {
-        let dir = threads_dir(&self.project);
-        let _ = std::fs::create_dir_all(&dir);
-        let v = json!({"id": th.id, "messages": th.messages, "ui": th.ui});
-        let _ = std::fs::write(dir.join(format!("{}.json", th.id)), serde_json::to_string(&v).unwrap_or_default());
+        th.ui.push(json!({"type": "user", "text": message}));
+        th.messages.push(user_message(&message, &context));
+        let root = self.project.root_path();
+        let system = system_prompt(&board_notes(std::path::Path::new(&root)));
+        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint: message.clone() };
+        let run = run_loop(th, &config, &system, &self.cancel, &mut harness, &mut |ev, _| listener.on_event(ev.to_string()));
+        save_thread(&project_threads(&self.project), th);
+        let out = run?;
+        listener.on_event(json!({"type": "done", "summary": out.summary, "stopped": out.stopped}).to_string());
+        Ok(out.summary)
     }
 }
 
 /// Datasheets are read within the turn that fetched them; afterwards each becomes a note, so later
 /// turns (and the saved thread) don't carry the PDF.
-fn drop_documents(messages: &mut [Value]) {
+pub(crate) fn drop_documents(messages: &mut [Value]) {
     for m in messages.iter_mut() {
         for b in m["content"].as_array_mut().into_iter().flatten() {
             for c in b["content"].as_array_mut().into_iter().flatten() {
@@ -363,7 +479,7 @@ fn drop_documents(messages: &mut [Value]) {
 }
 
 /// The first line of `text`, at most `max` characters (with an ellipsis when cut).
-fn cut_line(text: &str, max: usize) -> String {
+pub(crate) fn cut_line(text: &str, max: usize) -> String {
     let line = text.lines().next().unwrap_or("").trim();
     if line.chars().count() <= max && !text.trim().contains('\n') {
         return line.to_string();
@@ -372,7 +488,7 @@ fn cut_line(text: &str, max: usize) -> String {
 }
 
 /// At most `max` characters of `text`, with a note of how much was left out.
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     let n = text.chars().count();
     if n <= max {
         return text.to_string();
@@ -381,7 +497,7 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 /// Short argument text for the chip ("usb.tsx", "U3", "\"usb esd sot23-6\"").
-fn brief_args(name: &str, args: &Value) -> String {
+pub(crate) fn brief_args(name: &str, args: &Value) -> String {
     let pick = |k: &str| args[k].as_str().map(str::to_string);
     match name {
         "read_file" | "edit_file" | "create_file" | "delete_file" => pick("path").unwrap_or_default(),
@@ -391,6 +507,15 @@ fn brief_args(name: &str, args: &Value) -> String {
         "set_placement" => pick("component").unwrap_or_default(),
         "render_snapshot" => pick("view").unwrap_or_default(),
         "autoroute" => args["nets"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
+        "open_board" | "list_chats" => pick("board").unwrap_or_default(),
+        "create_board" => pick("name").unwrap_or_default(),
+        "read_chat" => pick("chat").unwrap_or_default(),
+        "delegate" => {
+            let to = pick("model").map(|m| format!("{m}: ")).unwrap_or_default();
+            format!("{to}{}", cut_line(&pick("task").unwrap_or_default(), 60))
+        }
+        "log_progress" => cut_line(&pick("note").unwrap_or_default(), 60),
+        "update_agents_md" => pick("scope").unwrap_or_default(),
         _ => String::new(),
     }
 }

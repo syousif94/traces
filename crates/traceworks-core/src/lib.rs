@@ -4,6 +4,8 @@
 //!   placement, agent), the agent's pending branch (an overlay committed to `agent/<slug>`), and git.
 //! - [`tools`]: the typed tool registry. The in-app agent and the Mac agent API both call it.
 //! - [`agent::Agent`]: the tool-calling loop with Claude (Anthropic API) and OpenRouter providers.
+//! - [`manager::Manager`]: the one chat across all boards; it works on the open board, delegates to worker
+//!   chats on other models and keeps todos, a log and its AGENTS.md.
 //! - [`aiproxy`]: the AI Proxy sign-in (connect URL and callback); the proxy itself is the OpenRouter provider.
 //! - [`EngineHost`]: implemented in Swift; runs the embedded tscircuit engine and the renderers.
 
@@ -15,6 +17,7 @@ pub mod api;
 pub mod circuit;
 pub mod diff;
 pub mod git;
+pub mod manager;
 pub mod project;
 pub mod tools;
 

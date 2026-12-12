@@ -48,10 +48,10 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    fn ok(text: impl Into<String>, chip: impl Into<String>) -> Self {
+    pub(crate) fn ok(text: impl Into<String>, chip: impl Into<String>) -> Self {
         ToolOutput { text: text.into(), image_png: None, document_pdf: None, is_error: false, chip: chip.into(), wrote: false, placement: false }
     }
-    fn err(text: impl Into<String>) -> Self {
+    pub(crate) fn err(text: impl Into<String>) -> Self {
         ToolOutput { text: text.into(), image_png: None, document_pdf: None, is_error: true, chip: "error".into(), wrote: false, placement: false }
     }
 }
