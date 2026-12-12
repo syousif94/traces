@@ -100,8 +100,8 @@ figure { margin: 0; }
       <div class="meta"><span class="version">Free</span> · macOS 26 or later · Apple silicon</div>
     </div>
     <div class="shot-stack">
-      <img class="ipad" src="screenshots/ipad-studio.png" alt="Traces on iPad: the PCB view, parts list and agent panel">
-      <img class="phone" src="screenshots/phone-start.png" alt="Traces on iPhone: the start page with a 3D picture of a board">
+      <img class="ipad" src="screenshots/ipad-studio.png" alt="Traces on iPad: the ESP32-S3 dev board in the PCB view, with its parts list">
+      <img class="phone" src="screenshots/phone-start.png" alt="Traces on iPhone: the start page with a 3D picture of the ESP32-S3 dev board">
     </div>
   </div>
 </header>
@@ -116,7 +116,7 @@ figure { margin: 0; }
       <div class="card"><h3><span class="dot" style="background:var(--gold)"></span>Parts that exist</h3><p>Search JLCPCB. Choosing a part imports its real symbol and footprint, with supplier part numbers attached.</p></div>
       <div class="card"><h3><span class="dot" style="background:#7aa6d6"></span>Ready to fab</h3><p>Export Gerbers, drill files, BOM and pick-and-place in one zip, named after the commit. Export is blocked while DRC has errors.</p></div>
       <div class="card"><h3><span class="dot" style="background:#c9a0e8"></span>Your models</h3><p>Claude with your Anthropic API key, or any tool-calling model through OpenRouter. Keys stay in the Keychain.</p></div>
-      <div class="card"><h3><span class="dot" style="background:#e8e8e8"></span>MCP on the Mac</h3><p>Turn on MCP in Settings and Claude Code or Claude Desktop can drive the open board with the same tools.</p></div>
+      <div class="card"><h3><span class="dot" style="background:#e8e8e8"></span>A local agent API</h3><p>On the Mac, Traces runs a small HTTP server on 127.0.0.1. Other agents and scripts can hand Traces' own agent a request, or call its tools directly.</p></div>
     </div>
   </div>
 </section>
@@ -134,8 +134,11 @@ figure { margin: 0; }
           <li>Drag Traces into Applications and open it.</li>
           <li>Boards live in <code>~/Documents/Traces</code>.</li>
         </ol>
-        <p>To connect Claude Code, turn on MCP in Settings, then:</p>
-        <pre><code>claude mcp add traces -- /Applications/Traces.app/Contents/MacOS/Traces --mcp</code></pre>
+        <p>Other agents can drive the open board through the local agent API (Settings ▸ Agent API). The address and token are in <code>~/Library/Application Support/Traces/agent.json</code>:</p>
+        <pre><code>F=~/Library/Application\ Support/Traces/agent.json
+curl -s "$(plutil -extract url raw -o - "$F")/v1/agent" \
+  -H "Authorization: Bearer $(plutil -extract token raw -o - "$F")" \
+  -d '{"message": "Add a status LED on GPIO2"}'</code></pre>
         <div class="ctas">
           <a class="btn primary dl-link" href="https://github.com/syousif94/traces/releases/latest/download/Traces.dmg">Download for Mac</a>
           <a class="btn" href="https://github.com/syousif94/traces/releases">All releases</a>
@@ -164,7 +167,7 @@ figure { margin: 0; }
     <h2>On every screen</h2>
     <p class="sub">The same studio everywhere: the live view full-bleed, one glass bar, and panels for parts, layers, files, history and the agent.</p>
     <div class="gallery">
-      <figure><img src="screenshots/ipad-studio.png" alt="iPad studio"><figcaption>iPad: PCB view with parts and the agent</figcaption></figure>
+      <figure><img src="screenshots/ipad-studio.png" alt="iPad studio"><figcaption>iPad: the ESP32-S3 dev board in the PCB view</figcaption></figure>
       <figure><img src="screenshots/phone-studio.png" alt="iPhone studio"><figcaption>iPhone: the studio</figcaption></figure>
       <figure><img src="screenshots/phone-start.png" alt="iPhone start page"><figcaption>iPhone: your boards</figcaption></figure>
     </div>
