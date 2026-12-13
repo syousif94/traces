@@ -113,6 +113,8 @@ final class AgentSession {
         agent = a
         restore(from: a.uiEventsJson())
         refreshChats()
+        // A model call that was running when the app went away: carry on once the board is up.
+        Task { @MainActor [weak self] in self?.resumeIfPending() }
     }
 
     var modelLabel: String { AppSettings.shared.label(provider: provider, model: isManager ? model : nil) }
@@ -178,6 +180,56 @@ final class AgentSession {
         guard !running, let json = core?.openThread(id: chat.id) ?? agent?.openThread(id: chat.id) else { return }
         clear()
         restore(from: json)
+        resumeIfPending()
+    }
+
+    /// Show the saved thread with this id (a notification pointed at it), unless a turn is running.
+    func show(thread id: String) {
+        guard !running else { return }
+        if !chats.contains(where: { $0.id == id }) { refreshChats() }
+        if let chat = chats.first(where: { $0.id == id }) { open(chat) }
+    }
+
+    /// Whether this chat's last model call (an AI Proxy background request) was never finished here.
+    var hasPendingStep: Bool { !running && (core?.pendingStep() ?? agent?.pendingStep() ?? false) }
+
+    /// Carry on a turn whose model call was running when the app was closed or lost the server: AI
+    /// Proxy finished the call meanwhile, so read its reply, run its tool calls and go on. Called when
+    /// a chat is opened, when the app becomes active and from a notification. Does nothing while a
+    /// turn is running (a suspended one picks itself up) or when there is nothing to pick up.
+    func resumeIfPending() {
+        guard provider == "aiproxy", AIProxy.shared.signedIn, hasPendingStep else { return }
+        if let core {
+            core.setConfig(config: AppSettings.shared.managerConfig)
+            run { listener in _ = try? core.resumeTurn(host: AppManagerHost(), listener: listener) }
+        } else if let agent, let host = document?.host {
+            agent.setConfig(config: AppSettings.shared.modelConfig(provider: provider))
+            run { listener in _ = try? agent.resumeTurn(host: host, listener: listener) }
+        }
+    }
+
+    /// Runs a turn of the core off the main thread, with its events coming back here.
+    private func run(_ turn: @escaping @Sendable (Listener) -> Void) {
+        running = true
+        let listener = Listener { [weak self] json in
+            Task { @MainActor in
+                guard let ev = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
+                self?.handle(ev, live: true)
+            }
+        }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            turn(listener)
+            await MainActor.run {
+                guard let self else { return }
+                self.endThinking()
+                self.running = false
+                self.refreshChats()
+                self.refreshState()
+                self.document?.refreshGit()
+                self.document?.refreshFiles()
+                self.document?.refreshPending()
+            }
+        }
     }
 
     func cancel() { agent?.cancel(); core?.cancel() }
@@ -216,41 +268,21 @@ final class AgentSession {
             items.append(Item(id: UUID().uuidString, kind: .error, text: "Sign in to AI Proxy to use the agent.", proxyStatus: 401))
             return
         }
+        // AI Proxy tells the user when a reply is ready and the app is away: ask the first time it is used.
+        if provider == "aiproxy" { Push.shared.askOnce() }
         draft = ""
-        running = true
         lastRequest = text
         // The core saves the message with the thread but doesn't send it back as an event.
         items.append(Item(id: UUID().uuidString, kind: .user, text: text))
         doc?.flushTouchCommit()
         let context = boardContext
-        let listener = Listener { [weak self] json in
-            Task { @MainActor in
-                guard let ev = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
-                self?.handle(ev, live: true)
-            }
-        }
-        let finish: @MainActor @Sendable () -> Void = { [weak self] in
-            guard let self else { return }
-            self.running = false
-            self.refreshChats()
-            self.refreshState()
-            self.document?.refreshGit()
-            self.document?.refreshFiles()
-            self.document?.refreshPending()
-        }
         if let core {
             core.setConfig(config: AppSettings.shared.managerConfig)
-            Task.detached(priority: .userInitiated) {
-                _ = try? core.runTurn(message: text, context: context, host: AppManagerHost(), listener: listener)
-                await finish()
-            }
+            run { listener in _ = try? core.runTurn(message: text, context: context, host: AppManagerHost(), listener: listener) }
         } else if let agent, let doc {
             agent.setConfig(config: AppSettings.shared.modelConfig(provider: provider))
             let host = doc.host!
-            Task.detached(priority: .userInitiated) {
-                _ = try? agent.runTurn(message: text, context: context, host: host, listener: listener)
-                await finish()
-            }
+            run { listener in _ = try? agent.runTurn(message: text, context: context, host: host, listener: listener) }
         }
     }
 

@@ -6,6 +6,7 @@
 //! back unchanged) and converted to Chat Completions for OpenRouter. Threads are saved per project in
 //! `.traceworks/threads/` and committed with the board.
 
+use crate::jobs::{self, Background, InFlight, Sse};
 use crate::project::Project;
 use crate::tools::{self, ToolOutput};
 use crate::{CoreError, EngineHost, Result};
@@ -32,6 +33,10 @@ pub struct ModelConfig {
     pub vision: bool,
     /// Anthropic effort: "low" | "medium" | "high" | "xhigh" | "max"
     pub effort: String,
+    /// AI Proxy only ("openrouter" on the proxy's base URL): send each model call as a background
+    /// request, which the server finishes without the app (see [`jobs`](crate::jobs)). Off for a
+    /// user's own OpenRouter key and for the Claude API.
+    pub background: bool,
 }
 
 /// Receives turn progress as JSON events:
@@ -63,6 +68,10 @@ pub struct Agent {
     config: Mutex<ModelConfig>,
     thread: Mutex<Thread>,
     cancel: AtomicBool,
+    /// The background request being read right now, so `cancel` can stop it on the server.
+    in_flight: InFlight,
+    /// A turn (new or resumed) is running: a second one is refused.
+    busy: AtomicBool,
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -207,6 +216,58 @@ pub(crate) struct Outcome {
     pub drc: Option<String>,
 }
 
+/// What a thread is called in a notification: its first message, cut short.
+pub(crate) fn thread_title(th: &Thread) -> String {
+    th.ui.iter().find(|e| e["type"] == "user").and_then(|e| e["text"].as_str()).map(|t| cut_line(t.trim(), 60)).unwrap_or_default()
+}
+
+/// Holds a session's `busy` flag for as long as a turn runs.
+pub(crate) struct Busy<'a>(&'a AtomicBool);
+
+impl<'a> Busy<'a> {
+    /// Nothing when a turn is already running.
+    pub(crate) fn take(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| Busy(flag))
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Get `th` ready to carry on from its unfinished background step (see [`jobs`](crate::jobs)): the
+/// job whose reply the next loop should start from. Nothing when there is nothing to pick up (no
+/// record, or the request was stopped, expired or never reached the server); an error when the
+/// request failed on the server (shown as the usual error event) or couldn't be checked (the
+/// record stays for the next try).
+pub(crate) fn resume_step(th: &mut Thread, dir: &std::path::Path, config: &ModelConfig, emit: &mut dyn FnMut(&Value, bool)) -> Result<Option<String>> {
+    let Some(pending) = jobs::read_pending(dir, &th.id) else { return Ok(None) };
+    if !config.background {
+        return Ok(None);
+    }
+    let job = match jobs::check(&pending, &api_base(config), config.api_key.trim())? {
+        jobs::Resume::Drop => {
+            jobs::clear_pending(dir, &th.id);
+            return Ok(None);
+        }
+        jobs::Resume::Failed(e) => {
+            let ev = json!({"type": "error", "message": e.to_string()});
+            emit(&ev, true);
+            th.ui.push(ev);
+            save_thread(dir, th);
+            jobs::clear_pending(dir, &th.id);
+            return Err(e);
+        }
+        jobs::Resume::Attach(job) => job,
+    };
+    // Back to where that call started: its reply (and the tool calls after it) are rebuilt.
+    th.messages.truncate(pending["messages"].as_u64().unwrap_or(u64::MAX).min(th.messages.len() as u64) as usize);
+    th.ui.truncate(pending["ui"].as_u64().unwrap_or(u64::MAX).min(th.ui.len() as u64) as usize);
+    Ok(Some(job))
+}
+
 /// An event as the thread keeps it: snapshots go to the panel live but aren't saved.
 fn kept(mut ev: Value) -> Value {
     if let Some(o) = ev.as_object_mut() {
@@ -218,15 +279,31 @@ fn kept(mut ev: Value) -> Value {
 /// The tool-calling loop: model calls and tool calls until the model answers without tools, the
 /// call limit is reached or `cancel` is set. The caller has already added the user's message to
 /// `th`. `emit(event, keep)` receives every event; kept ones are also saved in `th.ui`.
+///
+/// With `config.background` (AI Proxy) each model call is a background request: `bg` names it and
+/// says where the thread is saved at the start of every step, with a record of the step in
+/// progress beside it. `resume`: start from the stored reply of that job instead of a new call.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_loop(
     th: &mut Thread,
     config: &ModelConfig,
     system: &str,
     cancel: &AtomicBool,
     harness: &mut dyn Harness,
+    bg: &Background,
+    resume: Option<String>,
     emit: &mut dyn FnMut(&Value, bool),
 ) -> Result<Outcome> {
     let tool_defs = harness.tool_defs();
+    let background = config.background && matches!(config.provider.as_str(), "openrouter" | "openai");
+    let mut resume = resume.filter(|_| background);
+    // The thread on disk and the record of the step in progress, when the loop ends.
+    let settle = |th: &Thread| {
+        if let Some(dir) = bg.dir.filter(|_| background) {
+            save_thread(dir, th);
+            jobs::clear_pending(dir, &th.id);
+        }
+    };
     let (mut calls, mut need_compile, mut need_drc, mut reminders) = (0usize, false, false, 0);
     let (mut last_compile, mut last_drc) = (None, None);
     let mut summary = String::new();
@@ -245,15 +322,53 @@ pub(crate) fn run_loop(
             break;
         }
         let mut thought = String::new();
+        // The job may still be running on the server when the call gives up: its record is kept.
+        let mut unresolved = false;
         let reply = {
             let mut on_thinking = |piece: &str| {
                 thought.push_str(piece);
                 emit(&json!({"type": "thinking_delta", "text": piece}), false);
             };
             match config.provider.as_str() {
-                "openrouter" | "openai" => openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking),
+                "openrouter" | "openai" if background => {
+                    let reference = bg.call_reference();
+                    let resumed = resume.take();
+                    let mut record = json!({"thread": th.id, "ref": reference, "api": api_base(config), "started": now_secs(),
+                                            "messages": th.messages.len(), "ui": th.ui.len()});
+                    if let (Some(dir), None) = (bg.dir, &resumed) {
+                        // Saved as the step starts: after a relaunch the thread is here, up to this call.
+                        save_thread(dir, th);
+                        jobs::write_pending(dir, &th.id, &record);
+                    }
+                    let (dir, id) = (bg.dir, th.id.as_str());
+                    let mut on_job = |job: &str| {
+                        if let Some(dir) = dir {
+                            record["job"] = json!(job);
+                            jobs::write_pending(dir, id, &record);
+                        }
+                    };
+                    let mut call = jobs::Call { title: &bg.title, reference: &reference, cancel, in_flight: bg.in_flight, on_job: &mut on_job, resume: resumed, unresolved: false };
+                    let r = openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking, Some(&mut call));
+                    unresolved = call.unresolved;
+                    r
+                }
+                "openrouter" | "openai" => openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking, None),
                 _ => anthropic_send(config, system, &tool_defs, &th.messages, &mut on_thinking),
             }
+        };
+        // Stopped while the call was being read: `cancel` has told the server too.
+        if background && reply.is_err() && cancel.load(Ordering::SeqCst) {
+            stopped = true;
+            break;
+        }
+        let reply = match reply {
+            Err(e) if unresolved => {
+                // Shown now but not kept: the reply is still on the server, and resuming carries on from it.
+                emit(&json!({"type": "error", "message": e.to_string()}), false);
+                drop_documents(&mut th.messages);
+                return Err(e);
+            }
+            other => other,
         };
         let thought = thought.trim();
         if !thought.is_empty() {
@@ -272,6 +387,7 @@ pub(crate) fn run_loop(
                 }
                 say!(ev);
                 drop_documents(&mut th.messages);
+                settle(th);
                 return Err(e);
             }
         };
@@ -395,6 +511,7 @@ pub(crate) fn run_loop(
     if !summary.trim().is_empty() {
         th.summary = cut(summary.trim(), 600);
     }
+    settle(th);
     Ok(Outcome { summary, stopped, calls, compile: last_compile, drc: last_drc })
 }
 
@@ -409,7 +526,7 @@ impl Agent {
     #[uniffi::constructor]
     pub fn new(project: Arc<Project>, config: ModelConfig) -> Arc<Self> {
         let thread = thread_files(&project_threads(&project)).pop().and_then(|(p, _)| load_thread(&p)).unwrap_or_else(new_thread);
-        Arc::new(Agent { project, config: Mutex::new(config), thread: Mutex::new(thread), cancel: AtomicBool::new(false) })
+        Arc::new(Agent { project, config: Mutex::new(config), thread: Mutex::new(thread), cancel: AtomicBool::new(false), in_flight: Mutex::new(None), busy: AtomicBool::new(false) })
     }
 
     pub fn set_config(&self, config: ModelConfig) {
@@ -439,24 +556,67 @@ impl Agent {
         Some(ui)
     }
 
+    /// Stop the turn. A background request being read is also stopped on the server (so it stops
+    /// costing money), which ends the read.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+        jobs::cancel_in_flight(&self.in_flight);
     }
 
     /// Run one user turn to completion (blocking; call from a background thread). `context` is the
     /// app state the model should see: open file, selection, DRC summary, last compile errors.
     pub fn run_turn(&self, message: String, context: String, host: Arc<dyn EngineHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
+        let Some(_busy) = Busy::take(&self.busy) else { return Err(CoreError::Invalid("the agent is already working".into())) };
         self.cancel.store(false, Ordering::SeqCst);
         let config = self.config.lock().unwrap().clone();
         let mut th = self.thread.lock().unwrap();
         let th = &mut *th;
         th.ui.push(json!({"type": "user", "text": message}));
         th.messages.push(user_message(&message, &context));
+        self.run(th, &config, None, message, host, listener)
+    }
+
+    /// Whether the current thread has a background step (AI Proxy) that was never finished here:
+    /// the app was closed or lost the server while a model call was running. `resume_turn` picks it up.
+    pub fn pending_step(&self) -> bool {
+        if self.busy.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Ok(th) = self.thread.try_lock() else { return false };
+        jobs::read_pending(&project_threads(&self.project), &th.id).is_some()
+    }
+
+    /// Carry on the current thread from its unfinished background step (blocking, like `run_turn`):
+    /// the stored reply is read from the server, then its tool calls run and the turn goes on. Does
+    /// nothing (an empty summary, no events) when a turn is running or there is nothing to pick up.
+    pub fn resume_turn(&self, host: Arc<dyn EngineHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
+        let Some(_busy) = Busy::take(&self.busy) else { return Ok(String::new()) };
+        self.cancel.store(false, Ordering::SeqCst);
+        let config = self.config.lock().unwrap().clone();
+        let mut th = self.thread.lock().unwrap();
+        let th = &mut *th;
+        let dir = project_threads(&self.project);
+        let Some(job) = resume_step(th, &dir, &config, &mut |ev, _| listener.on_event(ev.to_string()))? else { return Ok(String::new()) };
+        let hint = thread_title(th);
+        self.run(th, &config, Some(job), hint, host, listener)
+    }
+}
+
+impl Agent {
+    fn run(&self, th: &mut Thread, config: &ModelConfig, resume: Option<String>, slug_hint: String, host: Arc<dyn EngineHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
         let root = self.project.root_path();
+        let dir = project_threads(&self.project);
         let system = system_prompt(&board_notes(std::path::Path::new(&root)));
-        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint: message.clone() };
-        let run = run_loop(th, &config, &system, &self.cancel, &mut harness, &mut |ev, _| listener.on_event(ev.to_string()));
-        save_thread(&project_threads(&self.project), th);
+        let name = self.project.name();
+        let bg = Background {
+            dir: Some(&dir),
+            title: jobs::title(&name, &thread_title(th)),
+            reference: (format!("board:{}", th.id), format!(":{name}")),
+            in_flight: &self.in_flight,
+        };
+        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint };
+        let run = run_loop(th, config, &system, &self.cancel, &mut harness, &bg, resume, &mut |ev, _| listener.on_event(ev.to_string()));
+        save_thread(&dir, th);
         let out = run?;
         listener.on_event(json!({"type": "done", "summary": out.summary, "stopped": out.stopped}).to_string());
         Ok(out.summary)
@@ -520,14 +680,54 @@ pub(crate) fn brief_args(name: &str, args: &Value) -> String {
     }
 }
 
-fn http() -> ureq::Agent {
+/// How reading a stream ended early.
+pub(crate) enum StreamEnd {
+    /// The connection broke.
+    Transport(String),
+    /// An event was an error (the model's own, or the caller's).
+    Event(CoreError),
+}
+
+/// Read server-sent events, handing each `data:` line's JSON to `on_event`. True when the stream
+/// said it was finished (`[DONE]`), false when it just ended.
+pub(crate) fn read_sse(reader: impl std::io::Read, on_event: &mut dyn FnMut(Value) -> Result<()>) -> std::result::Result<bool, StreamEnd> {
+    use std::io::BufRead;
+    for line in std::io::BufReader::new(reader).lines() {
+        let line = line.map_err(|e| StreamEnd::Transport(e.to_string()))?;
+        let Some(data) = line.strip_prefix("data:") else { continue };
+        let data = data.trim();
+        if data == "[DONE]" {
+            return Ok(true);
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(data) {
+            on_event(v).map_err(StreamEnd::Event)?;
+        }
+    }
+    Ok(false)
+}
+
+/// An error status as a [`CoreError::Http`], and whether sending again might work.
+pub(crate) fn http_error(code: u16, r: ureq::Response) -> (CoreError, bool) {
+    let text = r.into_string().unwrap_or_default();
+    let err = serde_json::from_str::<Value>(&text).ok().map(|v| v["error"].clone()).unwrap_or(Value::Null);
+    let kind = match &err["code"] {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    // A daily spending limit (AI Proxy) won't lift in a few seconds; rate limits and 5xx might.
+    let retry = (code == 429 && kind != "daily_limit") || code >= 500;
+    let message = err["message"].as_str().map(str::to_string).unwrap_or(text);
+    (CoreError::Http { status: code, code: kind, message }, retry)
+}
+
+pub(crate) fn http() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout(Duration::from_secs(600)).user_agent("traceworks/0.1").build()
 }
 
 /// POST JSON and read the server-sent events back, handing each `data:` line's JSON to `on_event`.
 /// Retries on 429 / 5xx / 529 / transport errors until the stream starts; a stream that breaks partway is an error.
 fn post_stream(url: &str, headers: &[(&str, String)], body: &Value, on_event: &mut dyn FnMut(Value) -> Result<()>) -> Result<()> {
-    use std::io::BufRead;
     let mut delay = Duration::from_secs(2);
     for attempt in 0..4 {
         let mut req = http().post(url).set("content-type", "application/json").set("accept", "text/event-stream");
@@ -536,32 +736,16 @@ fn post_stream(url: &str, headers: &[(&str, String)], body: &Value, on_event: &m
         }
         match req.send_json(body.clone()) {
             Ok(r) => {
-                for line in std::io::BufReader::new(r.into_reader()).lines() {
-                    let line = line.map_err(|e| CoreError::Network(format!("the stream broke: {e}")))?;
-                    let Some(data) = line.strip_prefix("data:") else { continue };
-                    let data = data.trim();
-                    if data == "[DONE]" {
-                        break;
-                    }
-                    if let Ok(v) = serde_json::from_str::<Value>(data) {
-                        on_event(v)?;
-                    }
-                }
-                return Ok(());
+                return match read_sse(r.into_reader(), on_event) {
+                    Ok(_) => Ok(()),
+                    Err(StreamEnd::Transport(e)) => Err(CoreError::Network(format!("the stream broke: {e}"))),
+                    Err(StreamEnd::Event(e)) => Err(e),
+                };
             }
             Err(ureq::Error::Status(code, r)) => {
-                let text = r.into_string().unwrap_or_default();
-                let err = serde_json::from_str::<Value>(&text).ok().map(|v| v["error"].clone()).unwrap_or(Value::Null);
-                let kind = match &err["code"] {
-                    Value::String(s) => s.clone(),
-                    Value::Null => String::new(),
-                    other => other.to_string(),
-                };
-                // A daily spending limit (AI Proxy) won't lift in a few seconds; rate limits and 5xx might.
-                let retry = (code == 429 && kind != "daily_limit") || code >= 500;
+                let (err, retry) = http_error(code, r);
                 if !retry || attempt == 3 {
-                    let message = err["message"].as_str().map(str::to_string).unwrap_or(text);
-                    return Err(CoreError::Http { status: code, code: kind, message });
+                    return Err(err);
                 }
             }
             Err(e) => {
@@ -782,8 +966,64 @@ fn to_openai(system: &str, messages: &[Value]) -> Vec<Value> {
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 
-fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str)) -> Result<Reply> {
+/// The server a config's OpenRouter-form calls go to, ending in `/v1`: `chat/completions` (and AI
+/// Proxy's `jobs`) hang off it.
+pub(crate) fn api_base(cfg: &ModelConfig) -> String {
     let base = if cfg.base_url.trim().is_empty() { OPENROUTER } else { cfg.base_url.trim().trim_end_matches('/') };
+    if base.ends_with("/v1") { base.to_string() } else { format!("{base}/v1") }
+}
+
+/// One Chat Completions reply as it streams in.
+struct ChatReply {
+    text: String,
+    /// Tool calls arrive in pieces keyed by index: the id and name first, then the arguments.
+    calls: std::collections::BTreeMap<u64, (String, String, String)>,
+    usage: Value,
+    served: String,
+    finish: String,
+}
+
+impl ChatReply {
+    fn new(model: &str) -> Self {
+        ChatReply { text: String::new(), calls: Default::default(), usage: Value::Null, served: model.to_string(), finish: String::new() }
+    }
+
+    fn push(&mut self, chunk: Value, on_thinking: &mut dyn FnMut(&str)) -> Result<()> {
+        if let Some(msg) = chunk["error"]["message"].as_str() {
+            return Err(CoreError::Model(msg.to_string()));
+        }
+        if chunk["usage"].is_object() {
+            self.usage = chunk["usage"].clone();
+        }
+        if let Some(m) = chunk["model"].as_str() {
+            self.served = m.to_string();
+        }
+        if let Some(f) = chunk["choices"][0]["finish_reason"].as_str() {
+            self.finish = f.to_string();
+        }
+        let delta = &chunk["choices"][0]["delta"];
+        if let Some(r) = delta["reasoning"].as_str().filter(|r| !r.is_empty()) {
+            on_thinking(r);
+        }
+        if let Some(c) = delta["content"].as_str() {
+            self.text.push_str(c);
+        }
+        for piece in delta["tool_calls"].as_array().into_iter().flatten() {
+            let i = piece["index"].as_u64().unwrap_or(self.calls.len() as u64);
+            let call = self.calls.entry(i).or_default();
+            if let Some(id) = piece["id"].as_str() {
+                call.0 = id.to_string();
+            }
+            call.1.push_str(piece["function"]["name"].as_str().unwrap_or(""));
+            call.2.push_str(piece["function"]["arguments"].as_str().unwrap_or(""));
+        }
+        Ok(())
+    }
+}
+
+/// `call`: send it as an AI Proxy background request (or pick one up), see [`jobs`](crate::jobs).
+fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str), call: Option<&mut jobs::Call>) -> Result<Reply> {
+    let base = api_base(cfg);
     if cfg.api_key.trim().is_empty() {
         let what = if base == OPENROUTER { "add your OpenRouter API key" } else { "sign in to AI Proxy" };
         return Err(CoreError::Model(format!("{what} in Settings")));
@@ -791,7 +1031,7 @@ fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &
     if cfg.model.trim().is_empty() {
         return Err(CoreError::Model("choose a model in Settings".into()));
     }
-    let url = if base.ends_with("/v1") { format!("{base}/chat/completions") } else { format!("{base}/v1/chat/completions") };
+    let url = format!("{base}/chat/completions");
     let tools: Vec<Value> = tools
         .iter()
         .map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}))
@@ -800,43 +1040,32 @@ fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &
     // Makes OpenRouter report what the call cost (in the last chunk).
     body["usage"] = json!({"include": true});
     let headers = vec![("authorization", format!("Bearer {}", cfg.api_key.trim())), ("x-title", "Traces".to_string())];
-    let mut text = String::new();
-    // Tool calls arrive in pieces keyed by index: the id and name first, then the arguments.
-    let mut calls: std::collections::BTreeMap<u64, (String, String, String)> = Default::default();
-    let mut u = Value::Null;
-    let mut served = cfg.model.clone();
-    let mut finish = String::new();
-    post_stream(&url, &headers, &body, &mut |chunk| {
-        if let Some(msg) = chunk["error"]["message"].as_str() {
-            return Err(CoreError::Model(msg.to_string()));
+    let mut reply = ChatReply::new(&cfg.model);
+    match call {
+        None => post_stream(&url, &headers, &body, &mut |chunk| reply.push(chunk, on_thinking))?,
+        Some(call) => {
+            // A reply read again from its start (the connection dropped) is rebuilt from nothing; the
+            // thinking already shown isn't shown twice (the replay is the same bytes).
+            let (mut shown, mut seen) = (0usize, 0usize);
+            jobs::send(&url, &headers, &body, cfg.api_key.trim(), call, &mut |ev| match ev {
+                Sse::Restart => {
+                    reply = ChatReply::new(&cfg.model);
+                    seen = 0;
+                    Ok(())
+                }
+                Sse::Chunk(chunk) => reply.push(chunk, &mut |piece| {
+                    let n = piece.chars().count();
+                    if seen + n > shown {
+                        let fresh: String = piece.chars().skip(shown.saturating_sub(seen)).collect();
+                        on_thinking(&fresh);
+                        shown = seen + n;
+                    }
+                    seen += n;
+                }),
+            })?
         }
-        if chunk["usage"].is_object() {
-            u = chunk["usage"].clone();
-        }
-        if let Some(m) = chunk["model"].as_str() {
-            served = m.to_string();
-        }
-        if let Some(f) = chunk["choices"][0]["finish_reason"].as_str() {
-            finish = f.to_string();
-        }
-        let delta = &chunk["choices"][0]["delta"];
-        if let Some(r) = delta["reasoning"].as_str().filter(|r| !r.is_empty()) {
-            on_thinking(r);
-        }
-        if let Some(c) = delta["content"].as_str() {
-            text.push_str(c);
-        }
-        for piece in delta["tool_calls"].as_array().into_iter().flatten() {
-            let i = piece["index"].as_u64().unwrap_or(calls.len() as u64);
-            let call = calls.entry(i).or_default();
-            if let Some(id) = piece["id"].as_str() {
-                call.0 = id.to_string();
-            }
-            call.1.push_str(piece["function"]["name"].as_str().unwrap_or(""));
-            call.2.push_str(piece["function"]["arguments"].as_str().unwrap_or(""));
-        }
-        Ok(())
-    })?;
+    }
+    let ChatReply { text, calls, usage: u, served, finish } = reply;
     let mut content = Vec::new();
     if !text.trim().is_empty() {
         content.push(json!({"type": "text", "text": text}));
@@ -916,7 +1145,7 @@ mod tests {
     }
 
     fn config(provider: &str, base: String, model: &str) -> ModelConfig {
-        ModelConfig { provider: provider.into(), base_url: base, model: model.into(), api_key: "k".into(), vision: true, effort: String::new() }
+        ModelConfig { provider: provider.into(), base_url: base, model: model.into(), api_key: "k".into(), vision: true, effort: String::new(), background: false }
     }
 
     #[test]
@@ -962,7 +1191,7 @@ mod tests {
         ));
         let mut thought = String::new();
         let (content, stop, usage) =
-            openrouter_send(&config("openrouter", base, "x/y"), "sys", &[], &[], &mut |p| thought.push_str(p)).unwrap();
+            openrouter_send(&config("openrouter", base, "x/y"), "sys", &[], &[], &mut |p| thought.push_str(p), None).unwrap();
         assert_eq!(thought, "Hmm.");
         assert_eq!(stop, "tool_use");
         assert_eq!(content[0]["text"], "On it.");
@@ -981,7 +1210,7 @@ mod tests {
         ));
         let mut cfg = config("openrouter", format!("{host}/api/v1/"), "aiproxy/echo");
         cfg.api_key = "sk-aip-test".into();
-        let (content, stop, usage) = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}).unwrap();
+        let (content, stop, usage) = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}, None).unwrap();
         let req = req.recv().unwrap();
         assert!(req.starts_with("POST /api/v1/chat/completions HTTP/1.1"), "{req}");
         assert!(req.to_ascii_lowercase().contains("authorization: bearer sk-aip-test"));
@@ -989,7 +1218,7 @@ mod tests {
         assert_eq!((usage["model"].as_str(), usage["cost"].as_f64()), (Some("aiproxy/echo"), Some(0.001)));
         // No key: the message says where to get one.
         cfg.api_key.clear();
-        let e = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}).unwrap_err();
+        let e = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}, None).unwrap_err();
         assert!(e.to_string().contains("sign in to AI Proxy"));
     }
 
@@ -1003,7 +1232,7 @@ mod tests {
         ] {
             let (base, _req) = serve_once(status, "application/json", body);
             let started = std::time::Instant::now();
-            match openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}) {
+            match openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}, None) {
                 Err(CoreError::Http { status, code, message }) => assert_eq!((status, code.as_str(), message.as_str()), want),
                 other => panic!("expected an HTTP error, got {other:?}"),
             }

@@ -6,10 +6,11 @@
 //! Its state lives in one folder outside the boards (`threads/`, `todos.json`, `tasks.json`,
 //! `log.md`, `AGENTS.md`). Worker chats are ordinary threads in the board's `.traceworks/threads/`.
 
-use crate::agent::{self, AgentListener, BoardHarness, Harness, ModelConfig, Thread};
+use crate::agent::{self, AgentListener, BoardHarness, Busy, Harness, ModelConfig, Thread};
+use crate::jobs::{self, Background, InFlight};
 use crate::project::Project;
 use crate::tools::ToolOutput;
-use crate::{EngineHost, Result};
+use crate::{CoreError, EngineHost, Result};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +49,11 @@ pub struct Manager {
     config: Mutex<ModelConfig>,
     thread: Mutex<Thread>,
     cancel: AtomicBool,
+    /// The background request being read right now (the manager's or a worker's), so `cancel` can
+    /// stop it on the server.
+    in_flight: InFlight,
+    /// A turn (new or resumed) is running: a second one is refused.
+    busy: AtomicBool,
     /// The board notes the current thread has already been shown ("thread|board|hash"), so they
     /// are sent once and again only when they change.
     notes_shown: Mutex<String>,
@@ -61,7 +67,7 @@ impl Manager {
         let dir = PathBuf::from(dir);
         let _ = std::fs::create_dir_all(dir.join("threads"));
         let thread = agent::thread_files(&dir.join("threads")).pop().and_then(|(p, _)| agent::load_thread(&p)).unwrap_or_else(agent::new_thread);
-        Arc::new(Manager { dir, config: Mutex::new(config), thread: Mutex::new(thread), cancel: AtomicBool::new(false), notes_shown: Mutex::new(String::new()) })
+        Arc::new(Manager { dir, config: Mutex::new(config), thread: Mutex::new(thread), cancel: AtomicBool::new(false), in_flight: Mutex::new(None), busy: AtomicBool::new(false), notes_shown: Mutex::new(String::new()) })
     }
 
     pub fn set_config(&self, config: ModelConfig) {
@@ -90,8 +96,32 @@ impl Manager {
         Some(ui)
     }
 
+    /// Stop the turn. A background request being read is also stopped on the server.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+        jobs::cancel_in_flight(&self.in_flight);
+    }
+
+    /// Whether the current chat has a background step (AI Proxy) that was never finished here.
+    pub fn pending_step(&self) -> bool {
+        if self.busy.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Ok(th) = self.thread.try_lock() else { return false };
+        jobs::read_pending(&self.dir.join("threads"), &th.id).is_some()
+    }
+
+    /// Carry on the current chat from its unfinished background step (blocking, like `run_turn`).
+    /// Does nothing (an empty summary, no events) when a turn is running or there is nothing to pick up.
+    pub fn resume_turn(&self, host: Arc<dyn ManagerHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
+        let Some(_busy) = Busy::take(&self.busy) else { return Ok(String::new()) };
+        self.cancel.store(false, Ordering::SeqCst);
+        let config = self.config.lock().unwrap().clone();
+        let mut th = self.thread.lock().unwrap();
+        let th = &mut *th;
+        let Some(job) = agent::resume_step(th, &self.dir.join("threads"), &config, &mut |ev, _| listener.on_event(ev.to_string()))? else { return Ok(String::new()) };
+        let hint = agent::thread_title(th);
+        self.run(th, &config, Some(job), hint, host, listener)
     }
 
     /// What the manager keeps between chats, for the app to show:
@@ -115,6 +145,7 @@ impl Manager {
     /// Run one user turn to completion (blocking; call from a background thread). `context` is what
     /// the app is showing: the open board's state, or that the user is on the home screen.
     pub fn run_turn(&self, message: String, context: String, host: Arc<dyn ManagerHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
+        let Some(_busy) = Busy::take(&self.busy) else { return Err(CoreError::Invalid("the manager is already working".into())) };
         self.cancel.store(false, Ordering::SeqCst);
         let config = self.config.lock().unwrap().clone();
         let mut th = self.thread.lock().unwrap();
@@ -127,13 +158,7 @@ impl Manager {
             last = "board_notes";
         }
         th.messages.push(wrap_user(&message, &context, last));
-        let system = self.system_prompt();
-        let mut harness = ManagerHarness { mgr: self, host: host.as_ref(), slug_hint: message.clone(), thread_id: th.id.clone() };
-        let run = agent::run_loop(th, &config, &system, &self.cancel, &mut harness, &mut |ev, _| listener.on_event(ev.to_string()));
-        agent::save_thread(&self.dir.join("threads"), th);
-        let out = run?;
-        listener.on_event(json!({"type": "done", "summary": out.summary, "stopped": out.stopped}).to_string());
-        Ok(out.summary)
+        self.run(th, &config, None, message, host, listener)
     }
 }
 
@@ -143,6 +168,19 @@ fn wrap_user(message: &str, context: &str, last: &str) -> Value {
 }
 
 impl Manager {
+    fn run(&self, th: &mut Thread, config: &ModelConfig, resume: Option<String>, slug_hint: String, host: Arc<dyn ManagerHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
+        let system = self.system_prompt();
+        let dir = self.dir.join("threads");
+        let (title, reference) = (jobs::title("", &agent::thread_title(th)), (format!("manager:{}", th.id), String::new()));
+        let bg = Background { dir: Some(&dir), title: title.clone(), reference: reference.clone(), in_flight: &self.in_flight };
+        let mut harness = ManagerHarness { mgr: self, host: host.as_ref(), slug_hint, thread_id: th.id.clone(), title, reference };
+        let run = agent::run_loop(th, config, &system, &self.cancel, &mut harness, &bg, resume, &mut |ev, _| listener.on_event(ev.to_string()));
+        agent::save_thread(&dir, th);
+        let out = run?;
+        listener.on_event(json!({"type": "done", "summary": out.summary, "stopped": out.stopped}).to_string());
+        Ok(out.summary)
+    }
+
     fn system_prompt(&self) -> String {
         let mut s = format!(
             "{MANAGER}\n\n# Working on a board yourself\n\nWhen you change a board yourself, what its workers are told applies to you too:\n\n{SYSTEM}\n\n# tscircuit reference\n\n{}",
@@ -379,6 +417,10 @@ struct ManagerHarness<'a> {
     host: &'a dyn ManagerHost,
     slug_hint: String,
     thread_id: String,
+    /// The manager chat's notification title and ref: a worker's background requests carry them
+    /// too, so its notification opens this chat.
+    title: String,
+    reference: (String, String),
 }
 
 impl Harness for ManagerHarness<'_> {
@@ -598,7 +640,9 @@ impl ManagerHarness<'_> {
         agent::save_thread(&dir, &th);
         let system = agent::system_prompt(&agent::board_notes(&root));
         let mut harness = BoardHarness { project: &project, host: engine.as_ref(), slug_hint: task.to_string() };
-        let run = agent::run_loop(&mut th, &config, &system, &mgr.cancel, &mut harness, &mut |ev, keep| {
+        // A worker's step isn't kept for a relaunch: the manager's own step is, and starts it again.
+        let bg = Background { dir: None, title: self.title.clone(), reference: self.reference.clone(), in_flight: &mgr.in_flight };
+        let run = agent::run_loop(&mut th, &config, &system, &mgr.cancel, &mut harness, &bg, None, &mut |ev, keep| {
             let mut ev = ev.clone();
             ev["task"] = json!(id);
             emit(ev, keep);

@@ -7,6 +7,7 @@
 //! - [`manager::Manager`]: the one chat across all boards; it works on the open board, delegates to worker
 //!   chats on other models and keeps todos, a log and its AGENTS.md.
 //! - [`aiproxy`]: the AI Proxy sign-in (connect URL and callback); the proxy itself is the OpenRouter provider.
+//! - [`jobs`]: AI Proxy background requests: model calls the server finishes while the app is away.
 //! - [`EngineHost`]: implemented in Swift; runs the embedded tscircuit engine and the renderers.
 
 uniffi::setup_scaffolding!();
@@ -17,6 +18,7 @@ pub mod api;
 pub mod circuit;
 pub mod diff;
 pub mod git;
+pub mod jobs;
 pub mod manager;
 pub mod project;
 pub mod tools;

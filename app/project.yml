@@ -55,6 +55,10 @@ targets:
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
+        # Push: AI Proxy says when a reply that finished while the app was away is ready.
+        CODE_SIGN_ENTITLEMENTS: iOS/Traces.entitlements
+        # The rest of Info.plist is generated; this file only adds the remote-notification background mode.
+        INFOPLIST_FILE: iOS/Info.plist
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UISupportsDocumentBrowser: NO

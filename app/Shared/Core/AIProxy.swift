@@ -30,6 +30,7 @@ final class AIProxy {
             guard server != oldValue else { return }
             d.set(server.rawValue, forKey: "aiProxyServer")
             load()
+            Push.shared.register()
             AppSettings.shared.aiProxyServerChanged()
         }
     }
@@ -87,11 +88,45 @@ final class AIProxy {
         // The server may have been switched while the browser was open: keep it for the one it came from.
         guard test == isTest else { return }
         store(a)
+        Push.shared.register()
         await refreshStatus()
     }
 
-    /// "Sign out" just forgets this server's key (no server call).
-    func signOut() { store(nil) }
+    /// "Sign out" forgets this server's key, and tells the server to stop notifying this device.
+    func signOut() {
+        if let a = account, let token = Push.shared.token { Task { await Self.devices(a, method: "DELETE", path: "/\(token)", body: nil) } }
+        store(nil)
+    }
+
+    /// `POST {base_url}/devices`: where "your reply is ready" goes for this account. Sent at every
+    /// launch and after sign-in (tokens change). The server corrects a wrong `environment` itself.
+    func registerDevice(token: String) async {
+        guard let a = account else { return }
+        #if DEBUG
+        let environment = "sandbox"
+        #else
+        let environment = "production"
+        #endif
+        #if os(macOS)
+        let platform = "macos"
+        #else
+        let platform = "ios"
+        #endif
+        let body = ["token": token, "bundle_id": Bundle.main.bundleIdentifier ?? "", "environment": environment, "platform": platform]
+        await Self.devices(a, method: "POST", path: "", body: body)
+    }
+
+    private static func devices(_ a: AiProxyAccount, method: String, path: String, body: [String: String]?) async {
+        guard let url = URL(string: "\(a.baseUrl)/devices\(path)") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("Bearer \(a.key)", forHTTPHeaderField: "Authorization")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        _ = try? await URLSession.shared.data(for: req)
+    }
 
     /// Reads email, today's spend and the limit. A 401 means the key was revoked: signed out.
     func refreshStatus() async {

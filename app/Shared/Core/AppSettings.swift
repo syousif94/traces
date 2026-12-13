@@ -201,19 +201,20 @@ final class AppSettings {
             // The OpenRouter provider on the proxy's base URL with the proxy key.
             let proxy = AIProxy.shared
             let model = model ?? aiProxyModel
+            // Its calls are background requests: the server finishes them while the app is away.
             return ModelConfig(provider: "openrouter", baseUrl: proxy.baseURL, model: model, apiKey: proxy.account?.key ?? "",
-                               vision: aiProxyInfo(model)?.acceptsImages ?? true, effort: "")
+                               vision: aiProxyInfo(model)?.acceptsImages ?? true, effort: "", background: true)
         }
         if provider == "openrouter" {
             // Unknown image support counts as yes, as before the list loads.
             let model = model ?? openRouterModel
             return ModelConfig(provider: "openrouter", baseUrl: OpenRouter.base, model: model, apiKey: openRouterKey,
-                               vision: openRouterInfo(model)?.acceptsImages ?? true, effort: "")
+                               vision: openRouterInfo(model)?.acceptsImages ?? true, effort: "", background: false)
         }
         if let base = Self.anthropicBase {
-            return ModelConfig(provider: "anthropic", baseUrl: base, model: model ?? anthropicModel, apiKey: anthropicKey.isEmpty ? "local" : anthropicKey, vision: true, effort: effort)
+            return ModelConfig(provider: "anthropic", baseUrl: base, model: model ?? anthropicModel, apiKey: anthropicKey.isEmpty ? "local" : anthropicKey, vision: true, effort: effort, background: false)
         }
-        return ModelConfig(provider: "anthropic", baseUrl: "https://api.anthropic.com", model: model ?? anthropicModel, apiKey: anthropicKey, vision: true, effort: effort)
+        return ModelConfig(provider: "anthropic", baseUrl: "https://api.anthropic.com", model: model ?? anthropicModel, apiKey: anthropicKey, vision: true, effort: effort, background: false)
     }
 
     func label(provider: String, model: String? = nil) -> String {

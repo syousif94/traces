@@ -10,6 +10,82 @@ final class AppRouter {
     weak var document: DocumentModel?
     /// Open a board folder in the studio (security-scoped? new?). Nothing back: it couldn't be opened.
     var open: ((URL, Bool, Bool) -> DocumentModel?)?
+
+    // MARK: AI Proxy background requests
+
+    /// The board that was open last (its name), to carry on its chat after a relaunch.
+    var lastBoard: String? {
+        get { UserDefaults.standard.string(forKey: "lastOpenBoard") }
+        set { UserDefaults.standard.set(newValue, forKey: "lastOpenBoard") }
+    }
+    /// A notification tapped before the app's first screen was up.
+    private var launchReference: String?
+
+    private func show(board name: String) -> DocumentModel? {
+        store?.reload()
+        guard let item = store?.items.first(where: { $0.name == name }) else { return nil }
+        if let document, document.url.standardizedFileURL.path == item.url.standardizedFileURL.path { return document }
+        let scoped = item.external && item.url.startAccessingSecurityScopedResource()
+        return open?(item.url, scoped, false)
+    }
+
+    /// The first screen is up: open what a tapped notification pointed to, else carry on unfinished work.
+    func ready() {
+        if let r = launchReference {
+            launchReference = nil
+            open(reference: r)
+        } else {
+            resumePending()
+        }
+    }
+
+    /// At launch and whenever the app becomes active: a chat whose model call was still running
+    /// when the app went away carries on from the reply AI Proxy kept. With no board open, the one
+    /// that was open last comes back first, since the reply's tool calls act on it.
+    func resumePending() {
+        guard open != nil, AIProxy.shared.signedIn else { return }
+        if AppSettings.shared.managerEnabled {
+            let manager = AgentSession.manager
+            guard manager.hasPendingStep else { return }
+            if document == nil, let last = lastBoard { _ = show(board: last) }
+            manager.resumeIfPending()
+        } else if let document {
+            document.agent.resumeIfPending()
+        } else if let last = lastBoard, let item = store?.items.first(where: { $0.name == last }), aiproxyPendingIn(projectPath: item.url.path) {
+            // Its own chat picks the step up as it opens.
+            _ = show(board: last)
+        }
+    }
+
+    /// A notification's `aiproxy.ref` was tapped: show that board and chat, and carry on.
+    func open(reference: String) {
+        guard open != nil else { launchReference = reference; return }
+        guard let r = aiproxyParseRef(reference: reference) else { return }
+        let managed = AppSettings.shared.managerEnabled
+        if r.manager {
+            guard managed else { return }
+            AgentSession.manager.show(thread: r.thread)
+            resumePending()
+            document?.showAgentPanel = true
+        } else if let doc = show(board: r.board) {
+            doc.showAgentPanel = true
+            if managed { resumePending() } else {
+                doc.agent.show(thread: r.thread)
+                doc.agent.resumeIfPending()
+            }
+        }
+    }
+
+    /// Whether the chat a notification points to is on screen and working (so it needn't be shown).
+    /// A chat that was waiting for exactly this is started first.
+    func attached(reference: String) -> Bool {
+        guard let r = aiproxyParseRef(reference: reference) else { return false }
+        let managed = AppSettings.shared.managerEnabled
+        let session: AgentSession? = r.manager ? (managed ? .manager : nil) : (!managed && document?.name == r.board ? document?.agent : nil)
+        guard let session else { return false }
+        if r.manager { resumePending() } else { session.resumeIfPending() }
+        return session.running
+    }
 }
 
 /// The Swift side of `ManagerHost`: called by the Rust core on its own thread during a manager turn.

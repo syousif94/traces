@@ -1,6 +1,10 @@
 import SwiftUI
 
 struct TracesApp: App {
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #endif
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -24,6 +28,7 @@ struct RootView: View {
     /// The studio is showing. Closing turns this off first and lets the slide out finish
     /// before the document itself is closed (`finishClose`).
     @State private var presented = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         // On iOS the studio slides in over the start page like a navigation push (and back out),
@@ -58,6 +63,11 @@ struct RootView: View {
             } else if CommandLine.arguments.contains("-newFromTemplate"), let t = store.demoTemplate {
                 if let u = try? store.create(from: t, name: "esp32-s3-devboard") { openProject(u, scoped: false, new: true) }
             }
+            AppRouter.shared.ready()
+        }
+        // Back from the background: a model call AI Proxy finished meanwhile is picked up.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { AppRouter.shared.resumePending() }
         }
     }
 
@@ -79,6 +89,7 @@ struct RootView: View {
             if let doc, doc !== d { doc.close() }
             doc = d
             AppRouter.shared.document = d
+            AppRouter.shared.lastBoard = d.name
             withAnimation(.push) { presented = true }
             if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
             return d
@@ -100,6 +111,7 @@ struct RootView: View {
         closing.close()
         doc = nil
         AppRouter.shared.document = nil
+        AppRouter.shared.lastBoard = nil
         store.reload()
     }
 }
