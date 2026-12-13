@@ -640,6 +640,53 @@ final class DocumentModel {
         }
     }
 
+    // MARK: Board size
+
+    /// Resize the board (mm) where its source says how big it is: the variables its `<board>` reads
+    /// (`boardW`, `boardH` in vars.ts) or the `width` / `height` written on the tag itself.
+    func setBoardSize(width: Double, height: Double) async {
+        guard width > 0, height > 0, width <= 2000, height <= 2000 else { show("A board side must be between 0 and 2000 mm", isError: true); return }
+        let entry = project.entryPath()
+        var src = text(of: entry, agentView: false)
+        var vars = text(of: "vars.ts", agentView: false)
+        guard let tag = src.range(of: #"<board\b[^>]*>"#, options: .regularExpression) else {
+            show("No <board> in \(entry): ask the agent to resize it", isError: true); return
+        }
+        var board = String(src[tag])
+        for (attr, value) in [("width", width), ("height", height)] {
+            let number = fmt(value, 3)
+            guard let r = board.range(of: #"\b\#(attr)=("[^"]*"|\{`[^`]*`\}|\{[^}]*\})"#, options: .regularExpression) else {
+                show("This board has no \(attr) to change (its outline sets its shape): ask the agent to resize it", isError: true); return
+            }
+            let old = String(board[r])
+            let names = old.dropFirst(attr.count + 1).matches(of: #/[A-Za-z_]\w*/#).map { String($0.output) }.filter { $0 != "mm" }
+            if names.isEmpty {
+                board.replaceSubrange(r, with: "\(attr)=\"\(number)mm\"")
+            } else if names.count == 1, variables.contains(where: { $0.name == names[0] }), old.firstRange(of: #/[+\-*\/]/#) == nil {
+                let re = try! NSRegularExpression(pattern: #"(export\s+const\s+\#(names[0])\s*=\s*)(-?[\d.]+)"#)
+                vars = re.stringByReplacingMatches(in: vars, range: NSRange(vars.startIndex..., in: vars), withTemplate: "$1\(number)")
+            } else {
+                show("The board's \(attr) is worked out in code (\(old)): change it in the Code view", isError: true); return
+            }
+        }
+        src.replaceSubrange(tag, with: board)
+        let before = snapshotFiles([entry, "vars.ts"])
+        lastOwnWrite = Date()
+        if src != before[entry] ?? nil { try? project.writeFile(path: entry, content: src) }
+        if vars != (before["vars.ts"] ?? nil) ?? "" { try? project.writeFile(path: "vars.ts", content: vars) }
+        loadVariables()
+        editorRevision += 1
+        if await compileNow() {
+            pushUndo(UndoEntry(label: "Resize board", files: before))
+            noteTouchEdit("resized the board to \(fmt(width, 3)) × \(fmt(height, 3)) mm")
+            fitRequested += 1
+        } else {
+            restore(before)
+            await compileNow()
+            show("Board size not changed: \(compileErrors.first?.message ?? "compile failed")", isError: true)
+        }
+    }
+
     /// Evaluate a number-field expression with project variables (`boardW / 2 - 3`).
     func evaluate(_ expr: String) -> Double? {
         var e = expr.trimmingCharacters(in: .whitespaces)

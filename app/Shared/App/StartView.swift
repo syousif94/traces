@@ -17,6 +17,7 @@ struct StartView: View {
     @State private var error: String?
     @State private var prompt = ""
     @State private var forgetting: ProjectStore.Item?
+    @State private var deleting: ProjectStore.Item?
     @FocusState private var promptFocused: Bool
 
     private let columns = [GridItem(.adaptive(minimum: 190, maximum: 280), spacing: 16)]
@@ -61,6 +62,12 @@ struct StartView: View {
         .confirmationDialog("Remove \(forgetting?.name ?? "") from the list?", isPresented: Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }), titleVisibility: .visible) {
             Button("Remove from list") { if let f = forgetting { store.forget(f) }; forgetting = nil }
         } message: { Text("The folder itself stays where it is.") }
+        .confirmationDialog("Delete \(deleting?.name ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button("Delete board", role: .destructive) {
+                if let d = deleting { do { try store.delete(d) } catch { self.error = error.localizedDescription } }
+                deleting = nil
+            }
+        } message: { Text(Self.deleteNote) }
         .alert("Couldn't open", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
         .sheet(isPresented: $showSettings) { SettingsView(doc: nil) }
         .onAppear { store.reload() }
@@ -199,11 +206,21 @@ struct StartView: View {
                             #if os(macOS)
                             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([p.url]) }
                             #endif
+                            Divider()
                             if p.external { Button("Remove from list", systemImage: "minus.circle") { forgetting = p } }
+                            else { Button("Delete", systemImage: "trash", role: .destructive) { deleting = p } }
                         }
                 }
             }
         }
+    }
+
+    private static var deleteNote: String {
+        #if os(macOS)
+        "The board's folder, with its history and chats, moves to the Trash."
+        #else
+        "The board's folder, with its history and chats, is deleted. This can't be undone."
+        #endif
     }
 
     /// A new, empty board with the description as the agent's first request.

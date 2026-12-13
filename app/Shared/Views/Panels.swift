@@ -284,6 +284,61 @@ struct VariablesCard: View {
     }
 }
 
+/// The board's width and height (mm), editable: type a size (or an expression) and press return.
+/// Sits above the parts list and on the Selected page while nothing is selected.
+struct BoardSizeCard: View {
+    @Environment(\.palette) private var palette
+    @Bindable var doc: DocumentModel
+    @State private var w = ""
+    @State private var h = ""
+    @FocusState private var focus: Field?
+    enum Field { case w, h }
+
+    private var size: CGSize { doc.circuit.boardSize }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label("Board size", systemImage: "arrow.up.left.and.arrow.down.right")
+                .font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
+            Spacer(minLength: 4)
+            field("Width", $w, .w)
+            Text("×").foregroundStyle(.secondary)
+            field("Height", $h, .h)
+            Text("mm").foregroundStyle(.secondary).font(.subheadline)
+        }
+        .padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 8)
+        .background(.primary.opacity(0.06), in: .rect(cornerRadius: 16, style: .continuous))
+        .onAppear(perform: load)
+        .onChange(of: size) { _, _ in if focus == nil { load() } }
+        // Leaving a field (Done over the keyboard, a tap elsewhere) applies what was typed.
+        .onChange(of: focus) { _, f in if f == nil { commit() } }
+    }
+
+    private func field(_ label: String, _ text: Binding<String>, _ f: Field) -> some View {
+        TextField(label, text: text)
+            .textFieldStyle(.plain).font(Theme.mono(15)).multilineTextAlignment(.center)
+            .focused($focus, equals: f)
+            .frame(width: 58).frame(minHeight: 36)
+            .background(Color.primary.opacity(0.07), in: .rect(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(focus == f ? palette.accent : .clear, lineWidth: 1.5))
+            .onSubmit { focus = nil }
+            #if os(iOS)
+            .keyboardType(.numbersAndPunctuation)
+            #endif
+            .accessibilityLabel("Board \(label.lowercased()) in millimetres")
+    }
+
+    private func load() { w = fmt(Double(size.width), 3); h = fmt(Double(size.height), 3) }
+
+    private func commit() {
+        guard let nw = doc.evaluate(w), let nh = doc.evaluate(h) else {
+            doc.show("Couldn't read that size", isError: true); load(); return
+        }
+        guard abs(nw - Double(size.width)) > 0.0005 || abs(nh - Double(size.height)) > 0.0005 else { load(); return }
+        Task { await doc.setBoardSize(width: nw, height: nh); load() }
+    }
+}
+
 /// Bottom inspector card (Mac) for the selected part.
 struct InspectorCard: View {
     @Bindable var doc: DocumentModel

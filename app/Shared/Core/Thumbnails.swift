@@ -46,6 +46,12 @@ enum Thumbnails {
         Task.detached(priority: .utility) { try? data.write(to: u, options: .atomic) }
     }
 
+    /// Drop a deleted board's picture and saved circuit.
+    static func remove(for project: URL) {
+        try? FileManager.default.removeItem(at: url(for: project))
+        try? FileManager.default.removeItem(at: circuitURL(for: project))
+    }
+
     static func exists(for project: URL) -> Bool { FileManager.default.fileExists(atPath: url(for: project).path) }
 
     static func image(for project: URL) -> Image? { ThumbnailCache.shared.image(for: project) }

@@ -30,6 +30,7 @@ struct SelectedPanel: View {
                 }
                 .frame(maxWidth: .infinity).multilineTextAlignment(.center)
                 Spacer(minLength: 0)
+                if doc.engineReady, doc.compileMs != nil { BoardSizeCard(doc: doc) }
             } else if parts.count == 1, let c = parts.first {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 14) {

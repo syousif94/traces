@@ -153,6 +153,7 @@ struct DrawerPanel: View {
 
     @ViewBuilder private var parts: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if doc.engineReady, doc.compileMs != nil { BoardSizeCard(doc: doc) }
             if doc.circuit.components.count > 8 {
                 TextField("Filter", text: $filter)
                     .textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 36)

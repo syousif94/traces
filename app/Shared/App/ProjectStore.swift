@@ -141,6 +141,20 @@ final class ProjectStore {
         reload()
     }
 
+    /// Delete a board in the library, folder and all: to the Trash on the Mac, for good on iPhone and
+    /// iPad. Folders opened from elsewhere are only forgotten (`forget`).
+    func delete(_ item: Item) throws {
+        guard !item.external else { forget(item); return }
+        let fm = FileManager.default
+        #if os(macOS)
+        try fm.trashItem(at: item.url, resultingItemURL: nil)
+        #else
+        try fm.removeItem(at: item.url)
+        #endif
+        Thumbnails.remove(for: item.url)
+        reload()
+    }
+
     private func bookmarks() -> [Data] { UserDefaults.standard.array(forKey: bookmarksKey) as? [Data] ?? [] }
 
     private var bookmarkCreateOptions: URL.BookmarkCreationOptions {

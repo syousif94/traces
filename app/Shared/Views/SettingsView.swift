@@ -7,12 +7,20 @@ struct SettingsView: View {
     var doc: DocumentModel?
     @State private var networkTools = true
     /// Which provider's settings are showing; starts on the one new boards use.
-    @State private var providerTab = AppSettings.shared.provider
+    @State private var providerTab: String
     @State private var showManage = false
     @State private var signingIn = false
     @State private var signInError: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var webAuth
+
+    /// Opens on the provider the chat in front runs on: the open board's (or the manager's), else
+    /// the one new boards use.
+    init(doc: DocumentModel?) {
+        self.doc = doc
+        let settings = AppSettings.shared
+        _providerTab = State(initialValue: doc?.agent.provider ?? (settings.managerEnabled ? settings.managerProvider : settings.provider))
+    }
 
     var body: some View {
         NavigationStack {
@@ -138,7 +146,12 @@ extension SettingsView {
                         ForEach(Price.claudeModels, id: \.id) { Text($0.name).tag($0.id) }
                     }
                 } else {
-                    LabeledContent("Model", value: settings.label(provider: settings.managerProvider, model: settings.managerModel(provider: settings.managerProvider)))
+                    NavigationLink {
+                        OpenRouterModelList(settings: settings, aiProxy: settings.managerProvider == "aiproxy", manager: true)
+                    } label: {
+                        let model = settings.managerModel(provider: settings.managerProvider)
+                        LabeledContent("Model", value: model.isEmpty ? "Choose…" : settings.label(provider: settings.managerProvider, model: model))
+                    }
                 }
                 if let p = settings.managerProvider == "anthropic" ? Price.claude(settings.managerAnthropicModel)
                     : settings.openRouterInfo(settings.managerModel(provider: settings.managerProvider))?.price {
@@ -220,6 +233,8 @@ struct OpenRouterModelList: View {
     @Bindable var settings: AppSettings
     /// Choosing AI Proxy's model (its list, the echo model on the Test server) instead of OpenRouter's.
     var aiProxy = false
+    /// Choosing the manager's model on that provider, not the boards'.
+    var manager = false
     @State private var search = ""
     @Environment(\.dismiss) private var dismiss
 
@@ -231,7 +246,7 @@ struct OpenRouterModelList: View {
                 HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
             }
             ForEach(filtered) { m in
-                Button { if aiProxy { settings.aiProxyModel = m.id } else { settings.openRouterModel = m.id }; dismiss() } label: {
+                Button { choose(m.id); dismiss() } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
@@ -250,7 +265,7 @@ struct OpenRouterModelList: View {
             }
         }
         .searchable(text: $search, prompt: "Search models")
-        .navigationTitle(aiProxy ? "AI Proxy model" : "OpenRouter model")
+        .navigationTitle(manager ? "Manager's model" : aiProxy ? "AI Proxy model" : "OpenRouter model")
         .task { if aiProxy { await settings.loadAIProxyModels() } else { await settings.loadOpenRouterModels() } }
         .safeAreaInset(edge: .bottom) {
             Text("Only models that can call tools are listed. Prices are dollars per million input / output tokens; \(Image(systemName: "eye")) reads images.")
@@ -260,7 +275,13 @@ struct OpenRouterModelList: View {
     }
 
     private var models: [OpenRouter.Model] { aiProxy ? settings.aiProxyModels : settings.openRouterModels }
-    private var selected: String { aiProxy ? settings.aiProxyModel : settings.openRouterModel }
+    private var provider: String { aiProxy ? "aiproxy" : "openrouter" }
+    private var selected: String { manager ? settings.managerModel(provider: provider) : settings.model(provider: provider) }
+
+    private func choose(_ id: String) {
+        if manager { settings.setManagerModel(id, provider: provider) }
+        else if aiProxy { settings.aiProxyModel = id } else { settings.openRouterModel = id }
+    }
 
     private var filtered: [OpenRouter.Model] {
         let q = search.trimmingCharacters(in: .whitespaces)
