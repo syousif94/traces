@@ -18,6 +18,8 @@ struct StartView: View {
     @State private var prompt = ""
     @State private var forgetting: ProjectStore.Item?
     @State private var deleting: ProjectStore.Item?
+    /// The board being zipped to share, and how far along.
+    @State private var zipping: (name: String, progress: Double)?
     @FocusState private var promptFocused: Bool
 
     private let columns = [GridItem(.adaptive(minimum: 190, maximum: 280), spacing: 16)]
@@ -40,7 +42,9 @@ struct StartView: View {
                 .frame(maxWidth: 1100)
                 .frame(maxWidth: .infinity)
             }
+            if let z = zipping { ZipToast(name: z.name, progress: z.progress) }
         }
+        .animation(.snappy, value: zipping == nil)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { r in
             switch r {
             case .success(let url):
@@ -206,11 +210,41 @@ struct StartView: View {
                             #if os(macOS)
                             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([p.url]) }
                             #endif
+                            Button("Share…", systemImage: "square.and.arrow.up") { share(p) }
                             Divider()
                             if p.external { Button("Remove from list", systemImage: "minus.circle") { forgetting = p } }
                             else { Button("Delete", systemImage: "trash", role: .destructive) { deleting = p } }
                         }
                 }
+            }
+        }
+    }
+
+    /// Zip the board's folder (a toast shows how far it is), then offer the share sheet.
+    private func share(_ p: ProjectStore.Item) {
+        guard zipping == nil else { return }
+        zipping = (p.name, 0)
+        let folder = p.url
+        let start = ContinuousClock.now
+        Task {
+            do {
+                let zip = try await Task.detached(priority: .userInitiated) {
+                    let scoped = folder.startAccessingSecurityScopedResource()
+                    defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+                    var last = 0.0
+                    return try FolderZip.zip(folder) { f in
+                        guard f - last >= 0.02 || f == 1 else { return }
+                        last = f
+                        Task { @MainActor in if zipping != nil { zipping?.progress = f } }
+                    }
+                }.value
+                // Long enough to read the toast, even for a small board that zips at once.
+                try? await Task.sleep(until: max(start + .milliseconds(900), .now + .milliseconds(250)))
+                zipping = nil
+                FileSharer.present(zip)
+            } catch {
+                zipping = nil
+                self.error = "Couldn't zip \(p.name): \(error.localizedDescription)"
             }
         }
     }
@@ -274,5 +308,58 @@ private struct ProjectCard: View {
         .padding(8)
         .glassEffect(in: .rect(cornerRadius: 24))
         .contentShape(.rect)
+    }
+}
+
+/// "Zipping <board>…" with a progress bar, at the bottom of the home screen while a share is prepared.
+private struct ZipToast: View {
+    let name: String
+    let progress: Double
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 12) {
+                Image(systemName: "doc.zipper").font(.title3).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Zipping \(name)…").font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(progress, format: .percent.precision(.fractionLength(0)))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: progress).progressViewStyle(.linear)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .frame(maxWidth: 340)
+            .glassEffect(in: .rect(cornerRadius: 20))
+            .padding(.bottom, 24)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        .padding(.horizontal, 24)
+    }
+}
+
+/// The system share sheet for a file, from wherever the app is.
+@MainActor enum FileSharer {
+    static func present(_ url: URL) {
+        #if os(macOS)
+        guard let window = NSApp.keyWindow ?? NSApp.windows.first, let view = window.contentView else { return }
+        let at = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        NSSharingServicePicker(items: [url]).show(relativeTo: NSRect(origin: at, size: .init(width: 1, height: 1)), of: view, preferredEdge: .minY)
+        #else
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let window = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.keyWindow,
+              var top = window.rootViewController else { return }
+        while let next = top.presentedViewController { top = next }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = window
+            pop.sourceRect = CGRect(x: window.bounds.midX, y: window.bounds.maxY - 80, width: 1, height: 1)
+            pop.permittedArrowDirections = .down
+        }
+        top.present(sheet, animated: true)
+        #endif
     }
 }

@@ -31,9 +31,8 @@ struct SettingsView: View {
                         Text("Anthropic key").tag("anthropic")
                         Text("My OpenRouter key").tag("openrouter")
                     }
-                    .pickerStyle(.segmented).labelsHidden()
+                    .pickerStyle(.menu)
                 }
-                .listRowBackground(Color.clear)
                 if providerTab == "aiproxy" {
                     aiProxySection
                 } else if providerTab == "anthropic" {
@@ -54,7 +53,12 @@ struct SettingsView: View {
                             .accessibilityLabel("Choose a Claude model")
                         }
                         if let p = Price.claude(settings.anthropicModel) {
-                            LabeledContent("Price", value: "\(p.label) · cache reads \(Price.money(p.cacheRead))")
+                            LabeledContent("Price") {
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    PriceTag(price: p)
+                                    Text("cache reads \(Price.money(p.cacheRead))").font(.caption2).foregroundStyle(.tertiary)
+                                }
+                            }
                         }
                         Picker("Effort", selection: $settings.effort) {
                             ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
@@ -72,7 +76,7 @@ struct SettingsView: View {
                             LabeledContent("Model", value: settings.openRouterModel.isEmpty ? "Choose…" : settings.openRouterName(settings.openRouterModel))
                         }
                         if let p = settings.openRouterInfo(settings.openRouterModel)?.price {
-                            LabeledContent("Price", value: p.label)
+                            LabeledContent("Price") { PriceTag(price: p) }
                         }
                     } header: { Text("OpenRouter") } footer: {
                         Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account. The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
@@ -155,7 +159,7 @@ extension SettingsView {
                 }
                 if let p = settings.managerProvider == "anthropic" ? Price.claude(settings.managerAnthropicModel)
                     : settings.openRouterInfo(settings.managerModel(provider: settings.managerProvider))?.price {
-                    LabeledContent("Price", value: p.label)
+                    LabeledContent("Price") { PriceTag(price: p) }
                 }
             }
         } header: { Text("Manager") } footer: {
@@ -184,7 +188,7 @@ extension SettingsView {
                     LabeledContent("Model", value: settings.aiProxyModel.isEmpty ? "Choose…" : settings.label(provider: "aiproxy"))
                 }
                 if let p = settings.aiProxyInfo(settings.aiProxyModel)?.price {
-                    LabeledContent("Price", value: p.label)
+                    LabeledContent("Price") { PriceTag(price: p) }
                 }
                 Button("Manage account", systemImage: "creditcard") { showManage = true }
                 Button("Sign out", role: .destructive) { proxy.signOut() }
@@ -248,17 +252,18 @@ struct OpenRouterModelList: View {
             ForEach(filtered) { m in
                 Button { choose(m.id); dismiss() } label: {
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 4) {
                                 Text(m.name).foregroundStyle(.primary)
                                 if m.acceptsImages { Image(systemName: "eye").font(.caption2).foregroundStyle(.secondary) }
                             }
-                            Text(m.id).font(.caption).foregroundStyle(.secondary)
+                            Text(m.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            if let p = m.price { PriceTag(price: p).padding(.top, 1) }
                         }
-                        Spacer()
-                        if let p = m.price { Text(p.label).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                        Spacer(minLength: 8)
                         if selected == m.id { Image(systemName: "checkmark").foregroundStyle(.tint) }
                     }
+                    .padding(.vertical, 2)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -288,5 +293,41 @@ struct OpenRouterModelList: View {
         let list = q.isEmpty ? models
             : models.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
         return list.filter { $0.id == selected } + list.filter { $0.id != selected }
+    }
+}
+
+/// A model's price on its own line: "$3 in · $15 out  per M tokens", or a green Free.
+/// (Same view in Traces' and Nurby's SettingsView; keep the two in step.)
+struct PriceTag: View {
+    let price: Price
+
+    var body: some View {
+        if price.input == 0 && price.output == 0 {
+            Text("Free").font(.caption2.weight(.semibold)).foregroundStyle(.green)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(.green.opacity(0.15), in: .capsule)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { amounts; Text("per M tokens").foregroundStyle(.tertiary) }
+                amounts
+            }
+            .font(.caption.monospacedDigit())
+            .lineLimit(1)
+        }
+    }
+
+    private var amounts: some View {
+        HStack(spacing: 6) {
+            part(price.input, "in")
+            Text("·").foregroundStyle(.tertiary)
+            part(price.output, "out")
+        }
+    }
+
+    private func part(_ v: Double, _ what: String) -> some View {
+        HStack(spacing: 3) {
+            Text(Price.money(v)).fontWeight(.semibold).foregroundStyle(.primary.opacity(0.75))
+            Text(what).foregroundStyle(.secondary)
+        }
     }
 }
