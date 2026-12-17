@@ -39,6 +39,8 @@ struct StudioWorkspace: View {
     #endif
     /// A drag on the bar is resizing the panels (vertical) rather than scrolling it.
     @State private var barAxis: Axis?
+    /// A drag on the bar is under way; resets by itself if the system takes the touch away.
+    @GestureState private var barDragging = false
     /// The bottom panels are paging sideways: a pill above the bar shows it drags up and down.
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var hSize
@@ -246,6 +248,7 @@ struct StudioWorkspace: View {
                 }
             }
             .simultaneousGesture(barDrag)
+            .onChange(of: barDragging) { _, on in if !on { releaseBar() } }
             .animation(.snappy(duration: 0.3), value: sidebarAway)
             .padding(.horizontal, margin)
             .padding(.bottom, 14 + dockVisible)
@@ -286,6 +289,7 @@ struct StudioWorkspace: View {
     /// drags are left to the bar's own scrolling, and taps to its buttons.
     private var barDrag: some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($barDragging) { _, on, _ in on = true }
             .onChanged { v in
                 if barAxis == nil { barAxis = abs(v.translation.height) > abs(v.translation.width) ? .vertical : .horizontal }
                 if barAxis == .vertical && docked { dockResize(v) }
@@ -296,9 +300,18 @@ struct StudioWorkspace: View {
                     else if v.predictedEndTranslation.height > 60 { hide() }
                     else if v.predictedEndTranslation.height < -60 { reveal() }
                 }
-                // Let go after the button under the finger has seen the lift (and stayed blocked).
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { barAxis = nil }
             }
+    }
+
+    /// The drag on the bar ended, or the system took it away without `onEnded`: let go after the
+    /// button under the finger has seen the lift (and stayed blocked).
+    private func releaseBar() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            guard !barDragging else { return }
+            barAxis = nil
+            dockStart = nil
+            if dockDrag != 0 { withAnimation(.spring(duration: 0.35)) { dockDrag = 0 } }
+        }
     }
 
     // MARK: Panels
