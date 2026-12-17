@@ -30,6 +30,8 @@ struct StudioWorkspace: View {
     @State private var dockStart: Double?
     @State private var dockDrag: CGFloat = 0
     @State private var insets = EdgeInsets()
+    /// The bottom safe area without the keyboard.
+    @State private var restBottom: CGFloat = 0
     /// Which bottom panel is in view when they page sideways (0 selected, 1 drawer, 2 agent).
     @State private var dockPage: Int? = 1
     @State private var keyboardUp = false
@@ -77,7 +79,9 @@ struct StudioWorkspace: View {
 
     private var narrow: Bool { compact || (screen.width > 0 && screen.width < 700) }
     private var docked: Bool { layoutSize.height > layoutSize.width }
-    private var typingDocked: Bool { docked && keyboardUp }
+    /// How far the canvas slides up while typing, so its middle is the middle of what the keyboard
+    /// (and the panels along the bottom) leave open. It moves rather than refits. As in Nurby.
+    private var keyboardLift: CGFloat { keyboardUp ? max((insets.bottom - barBand - restBottom) / 2, 0) : 0 }
     /// The whole width, including a side safe area (the Duo's outer screen keeps its camera down the
     /// right edge, but the bottom of that strip is free for the bar and the panels).
     private var fullWidth: CGFloat { screen.width + insets.leading + insets.trailing }
@@ -104,7 +108,10 @@ struct StudioWorkspace: View {
     var body: some View {
         ZStack {
             palette.canvas.ignoresSafeArea()
-            LiveView(doc: doc, compact: narrow, fitInsets: fitInsets)
+            // An overlay, so the views never size the studio: their padding follows its insets, and
+            // growing it past the screen would change those again (a layout loop with the keyboard up).
+            Color.clear
+                .overlay { LiveView(doc: doc, compact: narrow, fitInsets: fitInsets, lift: keyboardLift) }
                 .ignoresSafeArea()
 
             selectionOverlay
@@ -127,7 +134,10 @@ struct StudioWorkspace: View {
                 }
             }
         }
-        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: {
+            insets = $0
+            if !keyboardUp && $0.bottom < 100 { restBottom = $0.bottom }   // more is a keyboard on its way out
+        }
         #if os(iOS)
         // Up only while an on-screen keyboard really covers part of the screen: with a hardware keyboard
         // iPadOS still "shows" one (the shortcuts bar or nothing at all), and a keyboard left over from
@@ -166,10 +176,11 @@ struct StudioWorkspace: View {
     }
 
     /// What the bar and panels cover: the views fit, centre and zoom the board in the rest. The views
-    /// ignore the safe area but the bar keeps above it, so its bottom inset counts.
+    /// ignore the safe area but the bar keeps above it, so its bottom inset counts. The keyboard doesn't:
+    /// the views slide up for it (`keyboardLift`).
     private var fitInsets: EdgeInsets {
         EdgeInsets(top: margin + topInset, leading: 0,
-                   bottom: (typingDocked ? 0 : barBand + insets.bottom) + dockVisible + margin,
+                   bottom: barBand + restBottom + dockVisible + margin,
                    trailing: sideCover)
     }
 
@@ -252,10 +263,10 @@ struct StudioWorkspace: View {
             .animation(.snappy(duration: 0.3), value: sidebarAway)
             .padding(.horizontal, margin)
             .padding(.bottom, 14 + dockVisible)
-            // While typing to the agent the keyboard takes the room the bar had.
-            .opacity(typingDocked ? 0 : 1)
-            .allowsHitTesting(!typingDocked)
-            .animation(.easeOut(duration: 0.2), value: typingDocked)
+            // While typing to the agent the bar steps aside.
+            .opacity(keyboardUp ? 0 : 1)
+            .allowsHitTesting(!keyboardUp)
+            .animation(.easeOut(duration: 0.2), value: keyboardUp)
             .frame(maxWidth: .infinity)
             if !docked { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
         }
@@ -271,9 +282,9 @@ struct StudioWorkspace: View {
         VStack {
             Spacer()
             Capsule()
-                .fill(.white.opacity(!typingDocked && dockVisible > 0 ? 0.55 : 0))
+                .fill(.white.opacity(!keyboardUp && dockVisible > 0 ? 0.55 : 0))
                 .frame(width: 36, height: 3)
-                .animation(.easeOut(duration: 0.2), value: typingDocked)
+                .animation(.easeOut(duration: 0.2), value: keyboardUp)
                 .blendMode(.difference)
                 .padding(.bottom, barBand + dockVisible + 8)   // the bar is 56 tall, 14 up
         }
@@ -459,7 +470,6 @@ struct StudioWorkspace: View {
     /// The strip over the keyboard: a Done button on a light blur of what is behind it.
     private var keyboardDone: some View {
         HStack {
-            Spacer()
             Button(action: dismissKeyboard) {
                 Label("Done", systemImage: "keyboard.chevron.compact.down")
                     .font(.subheadline.weight(.semibold))
@@ -468,6 +478,7 @@ struct StudioWorkspace: View {
             .tint(.primary)
             .glassEffect(.regular.interactive(), in: .capsule)
             .accessibilityLabel("Hide keyboard")
+            Spacer()   // on the left, clear of the agent's send button
         }
         .padding(.horizontal, margin + cameraStrip)
         .padding(.vertical, 6)

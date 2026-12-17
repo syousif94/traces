@@ -8,25 +8,29 @@ struct LiveView: View {
     @Bindable var doc: DocumentModel
     var compact = false
     var fitInsets = EdgeInsets()
+    /// How far the board views slide up for the keyboard; the code editor gives up the room instead.
+    var lift: CGFloat = 0
     var body: some View {
         ZStack {
-            layer(.schematic) { SchematicView(doc: doc, fitInsets: fitInsets) }
-            layer(.pcb) { PCBView(doc: doc, compact: compact, fitInsets: fitInsets) }
+            layer(.schematic) { SchematicView(doc: doc, fitInsets: fitInsets).offset(y: -lift) }
+            layer(.pcb) { PCBView(doc: doc, compact: compact, fitInsets: fitInsets).offset(y: -lift) }
             layer(.threeD) {
                 Board3DView(doc: doc)
                     .padding(.leading, -max(fitInsets.trailing - fitInsets.leading, 0))
                     .padding(.trailing, -max(fitInsets.leading - fitInsets.trailing, 0))
                     .padding(.top, -max(fitInsets.bottom - fitInsets.top, 0))
                     .padding(.bottom, -max(fitInsets.top - fitInsets.bottom, 0))
+                    .offset(y: -lift)
             }
             layer(.code) {
                 CodePane(doc: doc)
                     .clipShape(.rect(cornerRadius: 24, style: .continuous))
                     .padding(.top, max(fitInsets.top, 12)).padding(.leading, max(fitInsets.leading, 12))
-                    .padding(.trailing, max(fitInsets.trailing, 12)).padding(.bottom, max(fitInsets.bottom, 12))
+                    .padding(.trailing, max(fitInsets.trailing, 12)).padding(.bottom, max(fitInsets.bottom + lift * 2, 12))
                     .background(Palette.code.canvas)
             }
         }
+        .animation(.easeOut(duration: 0.25), value: lift)
     }
 
     private func layer(_ mode: ViewMode, @ViewBuilder _ content: () -> some View) -> some View {
