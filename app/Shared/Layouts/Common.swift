@@ -180,9 +180,8 @@ struct StudioBar: View {
 
     private func item(_ t: Tool) -> some View {
         Button { if !blocked { t.run() } } label: {
-            BarLabel(name: t.name) { Image(systemName: t.symbol).font(.system(size: 18)) }
+            BarLabel(name: t.name, on: t.active) { Image(systemName: t.symbol).font(.system(size: 17)) }
                 .foregroundStyle(t.active ? palette.accent : Color.primary)
-                .background(t.active ? palette.accent.opacity(0.15) : .clear, in: .rect(cornerRadius: 16))
         }
         .buttonStyle(OpButtonStyle())
         .accessibilityLabel(t.hint ?? t.name)
@@ -237,34 +236,45 @@ struct PlacingChip: View {
     }
 }
 
-/// A control in the bar: its icon (or other mark) over its name. Same as Nurby's.
+/// A control in the bar: its icon (or other mark) over its name. `on` tints it and puts a circle
+/// behind the icon (the tool in use); pressing it shows the circle too. Same as Nurby's.
 struct BarLabel<Icon: View>: View {
     let name: String
+    var on = false
     @ViewBuilder var icon: Icon
+    @Environment(\.palette) private var palette
+    @Environment(\.barPressed) private var pressed
     var body: some View {
-        VStack(spacing: 1) {
-            icon.frame(height: 25)
+        VStack(spacing: 0) {
+            icon.frame(minWidth: 33).frame(height: 33)
+                .background {
+                    Circle().fill(palette.accent.opacity(on || pressed ? 0.18 : 0)).frame(width: 33, height: 33)
+                }
             Text(name).font(.system(size: 10, weight: .medium)).lineLimit(1)
         }
         .fixedSize()
         .padding(.horizontal, 6)
-        .frame(minWidth: 44).frame(height: 46)
+        .frame(minWidth: 44).frame(height: 48)
         .contentShape(.rect)
     }
 }
 
-/// A tool button in a bar: tinted while pressed, dimmed while disabled.
+extension EnvironmentValues {
+    /// The bar button this label is in is pressed (`OpButtonStyle`).
+    @Entry var barPressed = false
+}
+
+/// A tool button in a bar: circled while pressed, dimmed while disabled.
 struct OpButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { OpButtonBody(configuration: configuration) }
 
     private struct OpButtonBody: View {
         let configuration: Configuration
         @Environment(\.isEnabled) private var enabled
-        @Environment(\.palette) private var palette
         var body: some View {
             configuration.label
-                .opacity(enabled ? 1 : 0.35)
-                .background(configuration.isPressed ? palette.accent.opacity(0.15) : .clear, in: .rect(cornerRadius: 16))
+                .opacity(!enabled ? 0.35 : configuration.isPressed ? 0.7 : 1)
+                .environment(\.barPressed, configuration.isPressed)
         }
     }
 }

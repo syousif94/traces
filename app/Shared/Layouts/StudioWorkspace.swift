@@ -61,6 +61,9 @@ struct StudioWorkspace: View {
     private let gap: CGFloat = 12
     /// The bar and the space under it.
     private let barBand: CGFloat = 56 + 14
+    /// The bottom safe area under the bar: none beside the sidebar, where the bar sits right at the
+    /// bottom of the screen, in the home indicator's strip.
+    private var barInset: CGFloat { docked ? restBottom : 0 }
     private let dockPanelMax: CGFloat = 640
     /// How much of the panels beside the one in view peeks in on each side.
     private let dockPeek: CGFloat = 16
@@ -81,7 +84,7 @@ struct StudioWorkspace: View {
     private var docked: Bool { layoutSize.height > layoutSize.width }
     /// How far the canvas slides up while typing, so its middle is the middle of what the keyboard
     /// (and the panels along the bottom) leave open. It moves rather than refits. As in Nurby.
-    private var keyboardLift: CGFloat { keyboardUp ? max((insets.bottom - barBand - restBottom) / 2, 0) : 0 }
+    private var keyboardLift: CGFloat { keyboardUp ? max((insets.bottom - barBand - barInset) / 2, 0) : 0 }
     /// The whole width, including a side safe area (the Duo's outer screen keeps its camera down the
     /// right edge, but the bottom of that strip is free for the bar and the panels).
     private var fullWidth: CGFloat { screen.width + insets.leading + insets.trailing }
@@ -180,7 +183,7 @@ struct StudioWorkspace: View {
     /// the views slide up for it (`keyboardLift`).
     private var fitInsets: EdgeInsets {
         EdgeInsets(top: margin + topInset, leading: 0,
-                   bottom: barBand + restBottom + dockVisible + margin,
+                   bottom: barBand + barInset + dockVisible + margin,
                    trailing: sideCover)
     }
 
@@ -271,8 +274,8 @@ struct StudioWorkspace: View {
             if !docked { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
         }
         // The side insets are only a camera strip up top (the Duo, either way up): the bar runs along
-        // the bottom under it, to the screen's edges.
-        .ignoresSafeArea(.container, edges: .horizontal)
+        // the bottom under it, to the screen's edges. Beside the sidebar it also drops to the bottom edge (`barInset`).
+        .ignoresSafeArea(.container, edges: docked ? .horizontal : [.horizontal, .bottom])
     }
 
     /// A thin pill just above the bar (and moving with it) says the bar drags up and down to
