@@ -74,21 +74,17 @@ struct AgentPanel: View {
     /// button. The model is chosen in the message box.
     private var header: some View {
         let inChat = !session.items.isEmpty
-        return HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                if inChat {
-                    Button { session.newThread() } label: { HeaderIcon(symbol: "chevron.left") }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("All chats")
-                        .disabled(session.running)
-                }
-                Text("Chat").font(.headline).padding(.leading, inChat ? 4 : 12).padding(.trailing, 12)
+        // One bar across the top, floating over the chat.
+        return HStack(spacing: 6) {
+            if inChat {
+                Button { session.newThread() } label: { HeaderIcon(symbol: "chevron.left") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("All chats")
+                    .disabled(session.running)
             }
-            .frame(minHeight: 34)
-            .padding(4)
-            .glassEffect(in: .capsule)
+            Text("Chat").font(.headline).padding(.leading, inChat ? 4 : 12)
             Spacer(minLength: 4)
-            HStack(spacing: 6) {
+            Group {
                 if session.total.promptTokens > 0 { threadCost }
                 if session.isManager {
                     Button { session.refreshState(); showManagerState = true } label: {
@@ -117,9 +113,10 @@ struct AgentPanel: View {
                     Button(action: onClose) { HeaderIcon(symbol: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close agent")
                 }
             }
-            .padding(4)
-            .glassEffect(in: .capsule)
         }
+        .frame(minHeight: 34)
+        .padding(4)
+        .glassEffect(in: .capsule)
         .tint(.primary)
         .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4)
         .onAppear { session.refreshChats() }

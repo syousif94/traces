@@ -66,7 +66,7 @@ struct StudioWorkspace: View {
     private var barInset: CGFloat { docked ? restBottom : 0 }
     private let dockPanelMax: CGFloat = 640
     /// How much of the panels beside the one in view peeks in on each side.
-    private let dockPeek: CGFloat = 16
+    private let dockPeek: CGFloat = 10
     #if os(macOS)
     /// Room for the window's traffic lights above the selection card (the sidebar, on the right,
     /// runs up to the top margin).
@@ -387,12 +387,15 @@ struct StudioWorkspace: View {
                     agentPanel.frame(width: dockPanelWidth, height: dockHeight).id(2)
                 }
                 .scrollTargetLayout()
+                .padding(.horizontal, margin)
                 .background(FastDeceleration())   // settle on a panel quickly
             }
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $dockPage)
+            // Each panel settles in the middle, except the first and last, which go to the row's ends.
+            .scrollTargetBehavior(DockPaging(frames: (0..<3).map { i in
+                CGRect(x: margin + CGFloat(i) * (dockPanelWidth + gap), y: 0, width: dockPanelWidth, height: 1)
+            }))
+            .scrollPosition(id: $dockPage, anchor: .center)
             .defaultScrollAnchor(.center)
-            .contentMargins(.horizontal, (fullWidth - dockPanelWidth) / 2, for: .scrollContent)
             .scrollClipDisabled()   // keep the glass shadows
             // …but only above and below: panels scrolled off the sides stay clipped. Glass
             // drawn past a scroll view's sides doesn't follow the studio's slide in and out
@@ -581,4 +584,26 @@ private struct FastDeceleration: View {
 /// Clips the sides only, leaving room above and below for shadows.
 private struct SidesClip: Shape {
     func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: 0, dy: -60)) }
+}
+
+/// Paging for the bottom panels: each settles in the middle of the screen (`centred`; else with its
+/// left edge `inset` in), but the row never scrolls past its ends, so the first panel rests against
+/// the left edge of the screen and the last against the right. (Same in Nurby and Traces.)
+struct DockPaging: ScrollTargetBehavior {
+    /// Each panel's left edge and width in the row.
+    var frames: [CGRect]
+    var centred = true
+    var inset: CGFloat = 0
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        let width = context.containerSize.width
+        let limit = max(context.contentSize.width - width, 0)
+        let stops = frames.map { f in min(max(centred ? f.midX - width / 2 : f.minX - inset, 0), limit) }
+        guard !stops.isEmpty else { return }
+        // One panel a swipe: from the one it started on, a push of 40 pt or more goes to the next.
+        let from = context.originalTarget.rect.minX, aim = target.rect.minX
+        var i = stops.indices.min(by: { abs(stops[$0] - from) < abs(stops[$1] - from) }) ?? 0
+        if aim > stops[i] + 40 { i += 1 } else if aim < stops[i] - 40 { i -= 1 }
+        target.rect.origin.x = stops[min(max(i, 0), stops.count - 1)]
+    }
 }
