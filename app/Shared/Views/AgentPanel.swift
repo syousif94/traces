@@ -20,24 +20,21 @@ struct AgentPanel: View {
     private var session: AgentSession { doc.agent }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            // The list of chats and a chat are two pages: opening one pushes it in from the right, back
-            // slides the list in again from the left.
-            ZStack {
-                if session.items.isEmpty && doc.pendingChange == nil {
-                    ScrollView { emptyState.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
-                        .modifier(MoreBelowRule())
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                } else {
-                    transcript.transition(.move(edge: .trailing).combined(with: .opacity))
-                }
+        // The list of chats and a chat are two pages: opening one pushes it in from the right, back
+        // slides the list in again from the left. Both fill the panel: the header's buttons and the
+        // message box float over them on glass, and what is said scrolls under both to the panel's edges.
+        ZStack {
+            if session.items.isEmpty && doc.pendingChange == nil {
+                ScrollView { emptyState.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading) }
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            } else {
+                transcript.transition(.move(edge: .trailing).combined(with: .opacity))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .animation(.snappy(duration: 0.3), value: session.items.isEmpty)
-            input
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.snappy(duration: 0.3), value: session.items.isEmpty)
+        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .safeAreaInset(edge: .bottom, spacing: 0) { input }
         .sheet(isPresented: $showDiff) { ReviewDiffSheet(doc: doc) }
         .sheet(isPresented: $showManage) { ManageAccountSheet() }
         .sheet(isPresented: $showManagerState) { ManagerStateSheet(session: session) }
@@ -47,7 +44,7 @@ struct AgentPanel: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: compact ? 8 : 10) {
-                    if compact { compactItems } else { ForEach(visibleItems) { row($0) } }
+                    ForEach(visibleItems) { row($0) }
                     if session.running, session.items.last?.live != true {
                         HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").foregroundStyle(Theme.muted) }
                             .font(.callout).id("running")
@@ -55,7 +52,7 @@ struct AgentPanel: View {
                     if let change = doc.pendingChange, !session.running { diffCard(change).id("diff") }
                     Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(16)
+                .padding(.horizontal, 16).padding(.vertical, 8)
             }
             #if os(iOS)
             // A tap on the messages puts the keyboard away (taps on rows still work).
@@ -69,7 +66,6 @@ struct AgentPanel: View {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onChange(of: doc.pendingChange?.added) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-            .modifier(MoreBelowRule())
         }
     }
 
@@ -79,43 +75,51 @@ struct AgentPanel: View {
     private var header: some View {
         let inChat = !session.items.isEmpty
         return HStack(spacing: 8) {
-            if inChat {
-                Button { session.newThread() } label: { HeaderIcon(symbol: "chevron.left") }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("All chats")
-                    .disabled(session.running)
-            }
-            Text("Chat").font(.headline).padding(.leading, inChat ? 2 : 6)
-            Spacer(minLength: 4)
-            if session.total.promptTokens > 0 { threadCost }
-            if session.isManager {
-                Button { session.refreshState(); showManagerState = true } label: {
-                    HeaderIcon(symbol: "checklist")
-                        .overlay(alignment: .topTrailing) {
-                            let n = session.managerState.openTodos
-                            if n > 0 {
-                                Text("\(n)").font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.white)
-                                    .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16).background(palette.accent, in: .capsule)
-                                    .offset(x: 4, y: -2)
-                            }
-                        }
+            HStack(spacing: 2) {
+                if inChat {
+                    Button { session.newThread() } label: { HeaderIcon(symbol: "chevron.left") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("All chats")
+                        .disabled(session.running)
                 }
-                .buttonStyle(.plain).accessibilityLabel("Manager's todos and progress")
+                Text("Chat").font(.headline).padding(.leading, inChat ? 4 : 12).padding(.trailing, 12)
             }
-            if inChat {
-                Button { session.newThread() } label: { HeaderIcon(symbol: "square.and.pencil") }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("New chat")
-                    .disabled(session.running)
+            .frame(minHeight: 34)
+            .padding(4)
+            .glassEffect(in: .capsule)
+            Spacer(minLength: 4)
+            HStack(spacing: 6) {
+                if session.total.promptTokens > 0 { threadCost }
+                if session.isManager {
+                    Button { session.refreshState(); showManagerState = true } label: {
+                        HeaderIcon(symbol: "checklist")
+                            .overlay(alignment: .topTrailing) {
+                                let n = session.managerState.openTodos
+                                if n > 0 {
+                                    Text("\(n)").font(.caption2.weight(.bold).monospacedDigit()).foregroundStyle(.white)
+                                        .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16).background(palette.accent, in: .capsule)
+                                        .offset(x: 4, y: -2)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Manager's todos and progress")
+                }
+                if inChat {
+                    Button { session.newThread() } label: { HeaderIcon(symbol: "square.and.pencil") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("New chat")
+                        .disabled(session.running)
+                }
+                if let openSettings {
+                    Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.buttonStyle(.plain).accessibilityLabel("Settings")
+                }
+                if let onClose {
+                    Button(action: onClose) { HeaderIcon(symbol: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close agent")
+                }
             }
-            if let openSettings {
-                Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.buttonStyle(.plain).accessibilityLabel("Settings")
-            }
-            if let onClose {
-                Button(action: onClose) { HeaderIcon(symbol: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close agent")
-            }
+            .padding(4)
+            .glassEffect(in: .capsule)
         }
-        .frame(minHeight: 34)
         .tint(.primary)
         .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4)
         .onAppear { session.refreshChats() }
@@ -254,13 +258,6 @@ Text("Traces AI").tag("aiproxy")
                      ? "The manager works across your boards: it makes small changes itself, hands larger jobs to other models and checks their work. Edits land on an agent branch you review as a diff."
                      : "Ask for a change to the board. Edits land on an agent branch you review as a diff.")
                     .font(.subheadline).foregroundStyle(.secondary)
-                ForEach(["Add ESD protection on the USB data lines", "Move the LEDs to the bottom edge", "Fix the DRC errors"], id: \.self) { s in
-                    Button { session.send(s) } label: {
-                        Text(s).font(.subheadline).padding(.horizontal, 12).frame(minHeight: 34)
-                            .background(.primary.opacity(0.06), in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                }
                 chatList
             }
         }
@@ -354,44 +351,56 @@ Text("Traces AI").tag("aiproxy")
         case .thinking:
             thinkingRow(i)
         case .tool:
-            let open = expanded.contains(i.id)
-            let hasDetail = !i.input.isEmpty || !i.result.isEmpty || i.image != nil
-            VStack(alignment: .leading, spacing: 8) {
-                Button { toggle(i.id) } label: {
-                    HStack {
-                        if hasDetail {
-                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
-                                .rotationEffect(.degrees(open ? 90 : 0))
-                        }
-                        Text("\(i.name)\(i.args.isEmpty ? "" : " " + i.args)").lineLimit(1)
-                        Spacer()
-                        if let u = i.usage { usageLine(u) }
-                        if i.running { ProgressView().controlSize(.mini) } else {
-                            Text(i.chip).foregroundStyle(chipColor(i))
-                        }
+            toolRow(i)
+        }
+    }
+
+    /// A tool call, as in Nurby: one quiet line (the call, then how it went and what the step cost)
+    /// that taps open to its arguments, its result and any picture it made.
+    private func toolRow(_ i: AgentSession.Item) -> some View {
+        let open = expanded.contains(i.id)
+        let hasDetail = !i.input.isEmpty || !i.result.isEmpty || i.image != nil
+        let call = "\(i.name)\(i.args.isEmpty ? "" : " " + i.args)"
+        return VStack(alignment: .leading, spacing: 6) {
+            Button { toggle(i.id) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Label(call, systemImage: i.ok ? "gearshape" : "exclamationmark.triangle")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(i.ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.danger))
+                        .lineLimit(open ? nil : 3)
+                        .multilineTextAlignment(.leading)
+                    if hasDetail {
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(open ? 90 : 0))
                     }
-                    .frame(minHeight: 40)
-                    .contentShape(.rect)
+                    Spacer(minLength: 4)
+                    if i.running {
+                        ProgressView().controlSize(.mini)
+                    } else if !i.chip.isEmpty {
+                        Text(i.chip).font(.caption2.monospacedDigit()).foregroundStyle(chipColor(i)).lineLimit(1)
+                    }
+                    if let u = i.usage { usageLine(u) }
                 }
-                .buttonStyle(.plain)
-                .disabled(!hasDetail)
-                .contextMenu {
-                    copyButton("\(i.name)\(i.args.isEmpty ? "" : " " + i.args)", "Copy Call")
-                    if !i.input.isEmpty, i.input != "{}" { copyButton(i.input, "Copy Arguments") }
-                    if !i.result.isEmpty { copyButton(i.result, i.ok ? "Copy Result" : "Copy Error") }
-                }
-                if open {
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasDetail)
+            .contextMenu {
+                copyButton(call, "Copy Call")
+                if !i.input.isEmpty, i.input != "{}" { copyButton(i.input, "Copy Arguments") }
+                if !i.result.isEmpty { copyButton(i.result, i.ok ? "Copy Result" : "Copy Error") }
+            }
+            if open {
+                Group {
                     if let data = i.image, let img = Self.image(data) {
                         img.resizable().scaledToFit().frame(maxHeight: 260)
-                            .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                            .clipShape(.rect(cornerRadius: 12, style: .continuous))
                     }
                     if !i.input.isEmpty, i.input != "{}" { detailBlock("Arguments", i.input) }
                     if !i.result.isEmpty { detailBlock(i.ok ? "Result" : "Error", i.result) }
                 }
+                .padding(.leading, 20)
             }
-            .font(Theme.mono(13))
-            .padding(.horizontal, 14).padding(.bottom, open ? 12 : 0)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
     }
 
@@ -472,49 +481,6 @@ Text("Traces AI").tag("aiproxy")
         #endif
     }
 
-    /// iPhone: user bubble, then compact wrapped chips, then text.
-    @ViewBuilder private var compactItems: some View {
-        let groups = groupedItems()
-        ForEach(groups.indices, id: \.self) { gi in
-            let g = groups[gi]
-            if g.first?.kind == .tool {
-                FlowLayout(spacing: 8) {
-                    ForEach(g) { t in
-                        Button { toggle(t.id) } label: {
-                            HStack(spacing: 6) {
-                                Text(t.name == "edit_file" || t.name == "read_file" ? "\(t.name.replacingOccurrences(of: "_file", with: "")) \(t.args)" : t.name)
-                                if t.running { ProgressView().controlSize(.mini) } else { Image(systemName: t.ok ? "checkmark" : "xmark").font(.system(size: 11, weight: .bold)) }
-                            }
-                            .font(Theme.mono(14)).padding(.horizontal, 12).frame(minHeight: 40)
-                            .background(Color.primary.opacity(expanded.contains(t.id) ? 0.14 : 0.06), in: .capsule)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                // Tapped chips open below the run, one after another.
-                ForEach(g.filter { expanded.contains($0.id) }) { t in item(t) }
-                // The model calls behind this run of tool calls.
-                let used = g.compactMap(\.usage)
-                if !used.isEmpty {
-                    usageLine(used.dropFirst().reduce(used[0]) { a, b in
-                        Usage(input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead,
-                              cacheWrite: a.cacheWrite + b.cacheWrite, cost: a.cost.map { $0 + (b.cost ?? 0) } ?? b.cost)
-                    })
-                }
-            } else {
-                ForEach(g) { row($0) }
-            }
-        }
-    }
-
-    private func groupedItems() -> [[AgentSession.Item]] {
-        var out: [[AgentSession.Item]] = []
-        for i in visibleItems {
-            if i.kind == .tool, let last = out.last, last.first?.kind == .tool { out[out.count - 1].append(i) } else { out.append([i]) }
-        }
-        return out
-    }
-
     private func chipColor(_ i: AgentSession.Item) -> Color {
         if !i.ok { return Theme.danger }
         if i.chip.contains("warning") { return Theme.warning }
@@ -588,8 +554,9 @@ Text("Traces AI").tag("aiproxy")
             }
         }
         .padding(8)
-        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .padding(12)
+        // Floats over the chat on its own glass.
+        .glassEffect(in: .rect(cornerRadius: 26))
+        .padding(.horizontal, 12).padding(.bottom, 12).padding(.top, 4)
         .padding(.trailing, cameraClearance)
         .alert("Speech", isPresented: Binding(get: { speech.error != nil }, set: { if !$0 { speech.error = nil } })) {} message: { Text(speech.error ?? "") }
     }
@@ -651,48 +618,5 @@ struct ReviewDiffSheet: View {
         #if os(macOS)
         .frame(minWidth: 560, minHeight: 480)
         #endif
-    }
-}
-
-/// Wrapping row layout for chips.
-struct FlowLayout: Layout {
-    var spacing: CGFloat = 8
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW = proposal.width ?? 400
-        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, w: CGFloat = 0
-        for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
-            if x + sz.width > maxW, x > 0 { x = 0; y += rowH + spacing; rowH = 0 }
-            x += sz.width + spacing; rowH = max(rowH, sz.height); w = max(w, x)
-        }
-        return CGSize(width: min(maxW, w), height: y + rowH)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
-        for s in subviews {
-            let sz = s.sizeThatFits(.unspecified)
-            if x + sz.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
-            s.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
-            x += sz.width + spacing; rowH = max(rowH, sz.height)
-        }
-    }
-}
-
-/// A hairline along a scroll view's bottom edge, shown while there is more below (it isn't
-/// scrolled to the end), so the list reads as separate from what sits under it.
-private struct MoreBelowRule: ViewModifier {
-    @State private var moreBelow = false
-
-    func body(content: Content) -> some View {
-        content
-            .onScrollGeometryChange(for: Bool.self) { g in
-                g.contentOffset.y + g.containerSize.height < g.contentSize.height + g.contentInsets.bottom - 2
-            } action: { _, more in moreBelow = more }
-            .overlay(alignment: .bottom) {
-                Divider()
-                    .opacity(moreBelow ? 1 : 0)
-                    .animation(.easeOut(duration: 0.15), value: moreBelow)
-                    .allowsHitTesting(false)
-            }
     }
 }
