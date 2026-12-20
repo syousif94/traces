@@ -396,7 +396,7 @@ fn resumes_a_pending_step_after_a_relaunch() {
     let agent = Agent::new(project.clone(), cfg.clone());
     let events = Arc::new(Events(Mutex::new(vec![])));
     let e = agent.run_turn("What is on this board?".into(), String::new(), Arc::new(FixtureHost), events.clone()).unwrap_err();
-    assert!(e.to_string().contains("lost the connection to AI Proxy"), "{e}");
+    assert!(e.to_string().contains("lost the connection to Traces AI"), "{e}");
     assert_eq!(events.of("error").len(), 1);
     assert_eq!(s.count("GET /api/v1/jobs/job_1/stream"), ATTACH_TRIES as usize);
     assert!(agent.pending_step());

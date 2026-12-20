@@ -22,7 +22,9 @@ const REFERENCE: &str = include_str!("../prompt/tscircuit-reference.md");
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ModelConfig {
-    /// "anthropic" | "openrouter" (any tool-calling model on OpenRouter; "openai" is read as "openrouter")
+    /// "anthropic" | "openrouter" (any tool-calling model on OpenRouter; "openai", the old local
+    /// provider, is read as "openrouter") | "openai-api" (OpenAI's own API: the same Chat Completions
+    /// form on `base_url` https://api.openai.com/v1, without OpenRouter's extras such as web search)
     pub provider: String,
     /// e.g. https://api.anthropic.com or https://openrouter.ai/api/v1; for "openrouter" any
     /// OpenRouter-compatible server, such as AI Proxy's `{host}/api/v1` (empty: openrouter.ai).
@@ -45,8 +47,10 @@ pub struct ModelConfig {
 /// `{"type":"tool_start","id","name","args","input"}` (`input`: the full arguments, pretty JSON),
 /// `{"type":"tool_end","id","name","chip","ok","result","image"?}` (`result`: the tool's text, cut to 4000
 /// characters; `image`: a snapshot as base64 PNG, live only), `{"type":"error","message"}`,
-/// `{"type":"usage","provider","model","input","output","cache_read","cache_write","cost"?}` (one per model
-/// call, before that call's text and tool events; `cost` only when the server reports it),
+/// `{"type":"usage","provider","model","input","output","cache_read","cache_write","cost"?,"searches"?,
+/// "search_cost"?,"sources"?}` (one per model call, before that call's text and tool events; `cost` only when
+/// the server reports it; `searches`: web searches the model ran through OpenRouter's tool, `search_cost` their
+/// share of `cost`, `sources` the pages found as `[{"title","url"}]`),
 /// `{"type":"done","summary","stopped"}`.
 #[uniffi::export(with_foreign)]
 pub trait AgentListener: Send + Sync {
@@ -136,8 +140,9 @@ pub(crate) fn save_thread(dir: &std::path::Path, th: &Thread) {
     let _ = std::fs::write(dir.join(format!("{}.json", th.id)), serde_json::to_string(&v).unwrap_or_default());
 }
 
-/// The saved threads in `dir`, newest first: `[{"id", "title", "updated", "summary", "cost"?}]` (`updated`:
-/// seconds since 1970; `title`: the first message; `cost`: the sum of the costs the server reported).
+/// The saved threads in `dir`, newest first: `[{"id", "title", "updated", "summary", "words", "cost"?}]`
+/// (`updated`: seconds since 1970; `title`: the first message; `words`: what was said in it, lowercased, for
+/// the chat list's search; `cost`: the sum of the costs the server reported).
 pub(crate) fn threads_list(dir: &std::path::Path) -> Vec<Value> {
     thread_files(dir)
         .into_iter()
@@ -146,7 +151,9 @@ pub(crate) fn threads_list(dir: &std::path::Path) -> Vec<Value> {
             let th = load_thread(&path)?;
             let first = th.ui.iter().find(|e| e["type"] == "user")?["text"].as_str()?.trim().to_string();
             let costs: Vec<f64> = th.ui.iter().filter(|e| e["type"] == "usage").filter_map(|e| e["cost"].as_f64()).collect();
-            let mut v = json!({"id": th.id, "title": cut_line(&first, 80), "updated": updated, "summary": th.summary});
+            let said: Vec<&str> = th.ui.iter().filter(|e| e["type"] == "user" || e["type"] == "text").filter_map(|e| e["text"].as_str()).collect();
+            let words: String = said.join("\n").to_lowercase().chars().take(20_000).collect();
+            let mut v = json!({"id": th.id, "title": cut_line(&first, 80), "updated": updated, "summary": th.summary, "words": words});
             if !costs.is_empty() {
                 v["cost"] = json!(costs.iter().sum::<f64>());
             }
@@ -352,7 +359,7 @@ pub(crate) fn run_loop(
                     unresolved = call.unresolved;
                     r
                 }
-                "openrouter" | "openai" => openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking, None),
+                "openrouter" | "openai" | "openai-api" => openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking, None),
                 _ => anthropic_send(config, system, &tool_defs, &th.messages, &mut on_thinking),
             }
         };
@@ -965,6 +972,11 @@ fn to_openai(system: &str, messages: &[Value]) -> Vec<Value> {
 }
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1";
+/// Exa's list price per search (up to 10 results), the engine asked for: used when a reply counts its
+/// searches without pricing them. (Same figure as `Usage.searchPrice` in Nurby.)
+const SEARCH_PRICE: f64 = 0.007;
+/// AI Proxy's free test model: it calls no tools.
+const ECHO_MODEL: &str = "aiproxy/echo";
 
 /// The server a config's OpenRouter-form calls go to, ending in `/v1`: `chat/completions` (and AI
 /// Proxy's `jobs`) hang off it.
@@ -981,11 +993,13 @@ struct ChatReply {
     usage: Value,
     served: String,
     finish: String,
+    /// Pages a web search turned up (`url_citation` annotations), each once: `{"title", "url"}`.
+    sources: Vec<Value>,
 }
 
 impl ChatReply {
     fn new(model: &str) -> Self {
-        ChatReply { text: String::new(), calls: Default::default(), usage: Value::Null, served: model.to_string(), finish: String::new() }
+        ChatReply { text: String::new(), calls: Default::default(), usage: Value::Null, served: model.to_string(), finish: String::new(), sources: Vec::new() }
     }
 
     fn push(&mut self, chunk: Value, on_thinking: &mut dyn FnMut(&str)) -> Result<()> {
@@ -1008,6 +1022,12 @@ impl ChatReply {
         if let Some(c) = delta["content"].as_str() {
             self.text.push_str(c);
         }
+        for a in delta["annotations"].as_array().into_iter().flatten() {
+            let c = &a["url_citation"];
+            if let Some(url) = c["url"].as_str().filter(|u| !self.sources.iter().any(|s| s["url"] == *u)) {
+                self.sources.push(json!({"title": c["title"].as_str().unwrap_or(url), "url": url}));
+            }
+        }
         for piece in delta["tool_calls"].as_array().into_iter().flatten() {
             let i = piece["index"].as_u64().unwrap_or(self.calls.len() as u64);
             let call = self.calls.entry(i).or_default();
@@ -1024,21 +1044,37 @@ impl ChatReply {
 /// `call`: send it as an AI Proxy background request (or pick one up), see [`jobs`](crate::jobs).
 fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str), call: Option<&mut jobs::Call>) -> Result<Reply> {
     let base = api_base(cfg);
+    // OpenAI's own API: it refuses OpenRouter's extra fields and has no web search tool to offer.
+    let plain = cfg.provider == "openai-api";
     if cfg.api_key.trim().is_empty() {
-        let what = if base == OPENROUTER { "add your OpenRouter API key" } else { "sign in to AI Proxy" };
+        let what = if plain { "add your OpenAI API key" } else if base == OPENROUTER { "add your OpenRouter API key" } else { "sign in to Traces AI" };
         return Err(CoreError::Model(format!("{what} in Settings")));
     }
     if cfg.model.trim().is_empty() {
         return Err(CoreError::Model("choose a model in Settings".into()));
     }
     let url = format!("{base}/chat/completions");
-    let tools: Vec<Value> = tools
+    let mut tools: Vec<Value> = tools
         .iter()
         .map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}))
         .collect();
-    let mut body = json!({"model": cfg.model, "messages": to_openai(system, messages), "tools": tools, "max_tokens": 16000, "stream": true});
-    // Makes OpenRouter report what the call cost (in the last chunk).
-    body["usage"] = json!({"include": true});
+    if !plain && cfg.model != ECHO_MODEL {
+        // OpenRouter's server tool (AI Proxy passes it on): the model decides when to search and
+        // OpenRouter runs it. Exa, so each search has one known price.
+        tools.push(json!({"type": "openrouter:web_search", "parameters": {"engine": "exa", "max_results": 5}}));
+    }
+    let mut body = json!({"model": cfg.model, "messages": to_openai(system, messages), "stream": true});
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
+    if plain {
+        body["max_completion_tokens"] = json!(16000);
+        body["stream_options"] = json!({"include_usage": true});
+    } else {
+        body["max_tokens"] = json!(16000);
+        // Makes OpenRouter report what the call cost (in the last chunk).
+        body["usage"] = json!({"include": true});
+    }
     let headers = vec![("authorization", format!("Bearer {}", cfg.api_key.trim())), ("x-title", "Traces".to_string())];
     let mut reply = ChatReply::new(&cfg.model);
     match call {
@@ -1065,7 +1101,7 @@ fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &
             })?
         }
     }
-    let ChatReply { text, calls, usage: u, served, finish } = reply;
+    let ChatReply { text, calls, usage: u, served, finish, sources } = reply;
     let mut content = Vec::new();
     if !text.trim().is_empty() {
         content.push(json!({"type": "text", "text": text}));
@@ -1077,7 +1113,7 @@ fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &
         content.push(block);
     }
     if content.is_empty() && u.is_null() {
-        return Err(CoreError::Model("OpenRouter returned no answer".into()));
+        return Err(CoreError::Model(format!("{} returned no answer", if plain { "OpenAI" } else { "OpenRouter" })));
     }
     let stop = if finish == "length" {
         "max_tokens"
@@ -1089,8 +1125,17 @@ fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &
     let prompt = u["prompt_tokens"].as_u64().unwrap_or(0);
     let read = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
     let write = u["prompt_tokens_details"]["cache_write_tokens"].as_u64().unwrap_or(0);
-    let usage = usage_event("openrouter", &served, prompt.saturating_sub(read + write),
-                            u["completion_tokens"].as_u64().unwrap_or(0), read, write, u["cost"].as_f64());
+    let mut usage = usage_event(if plain { "openai" } else { "openrouter" }, &served, prompt.saturating_sub(read + write),
+                                u["completion_tokens"].as_u64().unwrap_or(0), read, write, u["cost"].as_f64());
+    // Searches the model ran through the web search tool; `cost` already includes them.
+    let searches = u["server_tool_use_details"]["web_search_requests"].as_u64().unwrap_or(0);
+    if searches > 0 {
+        let details = &u["cost_details"];
+        let priced = details["server_tool_cost"].as_f64().or(details["web_search_cost"].as_f64());
+        usage["searches"] = json!(searches);
+        usage["search_cost"] = json!(priced.unwrap_or(searches as f64 * SEARCH_PRICE));
+        usage["sources"] = json!(sources);
+    }
     Ok((content, stop.to_string(), usage))
 }
 
@@ -1199,6 +1244,35 @@ mod tests {
         assert_eq!(usage["cost"].as_f64(), Some(0.01));
     }
 
+    /// A reply that searched the web: the searches, their cost and the pages come with its usage.
+    #[test]
+    fn openrouter_reports_web_searches() {
+        let base = sse_server(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Found it.\",\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://a.example/x\",\"title\":\"A\"}}]}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,\"cost\":0.02,\"server_tool_use_details\":{\"web_search_requests\":2}}}\n\n",
+            "data: [DONE]\n\n",
+        ));
+        let (_, _, usage) = openrouter_send(&config("openrouter", base, "x/y"), "sys", &[], &[], &mut |_| {}, None).unwrap();
+        assert_eq!((usage["searches"].as_u64(), usage["search_cost"].as_f64(), usage["cost"].as_f64()), (Some(2), Some(0.014), Some(0.02)));
+        assert_eq!(usage["sources"], json!([{"title": "A", "url": "https://a.example/x"}]));
+    }
+
+    /// OpenAI's own API gets its own request: no OpenRouter fields, no web search tool; OpenRouter gets the tool.
+    #[test]
+    fn openai_request_is_plain() {
+        const REPLY: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n";
+        let (base, seen) = serve_once("200 OK", "text/event-stream", REPLY);
+        let (_, _, usage) = openrouter_send(&config("openai-api", format!("{base}/v1"), "gpt-x"), "sys", &[], &[], &mut |_| {}, None).unwrap();
+        let req = seen.recv().unwrap();
+        assert!(req.contains("\"stream_options\"") && req.contains("\"max_completion_tokens\""), "{req}");
+        assert!(!req.contains("web_search") && !req.contains("\"usage\""), "{req}");
+        assert_eq!((usage["provider"].as_str(), usage["cost"].as_f64()), (Some("openai"), None));
+
+        let (base, seen) = serve_once("200 OK", "text/event-stream", REPLY);
+        openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}, None).unwrap();
+        assert!(seen.recv().unwrap().contains("openrouter:web_search"));
+    }
+
     /// AI Proxy is the OpenRouter provider on another base URL: requests go to `{base}/chat/completions`
     /// there, with the proxy key as the bearer token.
     #[test]
@@ -1219,7 +1293,7 @@ mod tests {
         // No key: the message says where to get one.
         cfg.api_key.clear();
         let e = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}, None).unwrap_err();
-        assert!(e.to_string().contains("sign in to AI Proxy"));
+        assert!(e.to_string().contains("sign in to Traces AI"));
     }
 
     /// 402 and 429 `daily_limit` come back at once with their status and code (no retries).

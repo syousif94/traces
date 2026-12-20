@@ -67,6 +67,13 @@ final class AgentSession {
         let title: String
         let updated: Date
         var cost: Double?
+        /// What was said in it (lowercased), for the chat list's search.
+        var words = ""
+
+        func matches(_ query: String) -> Bool {
+            let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return q.isEmpty || title.lowercased().contains(q) || words.contains(q)
+        }
     }
 
     /// The manager's session: one chat for the whole app.
@@ -128,6 +135,7 @@ final class AgentSession {
         switch provider {
         case "openrouter": settings.openRouterModel = id
         case "aiproxy": settings.aiProxyModel = id
+        case "openai-api": settings.openAIModel = id
         default: settings.anthropicModel = id
         }
     }
@@ -171,7 +179,7 @@ final class AgentSession {
         chats = arr.compactMap { d in
             guard let id = d["id"] as? String, let title = d["title"] as? String else { return nil }
             let updated = Date(timeIntervalSince1970: (d["updated"] as? NSNumber)?.doubleValue ?? 0)
-            return Chat(id: id, title: title, updated: updated, cost: (d["cost"] as? NSNumber)?.doubleValue)
+            return Chat(id: id, title: title, updated: updated, cost: (d["cost"] as? NSNumber)?.doubleValue, words: d["words"] as? String ?? "")
         }
     }
 
@@ -265,7 +273,7 @@ final class AgentSession {
         let doc = document
         guard !text.isEmpty, !running, isManager || (doc != nil && agent != nil) else { return }
         if provider == "aiproxy", !AIProxy.shared.signedIn {
-            items.append(Item(id: UUID().uuidString, kind: .error, text: "Sign in to AI Proxy to use the agent.", proxyStatus: 401))
+            items.append(Item(id: UUID().uuidString, kind: .error, text: "Sign in to Traces AI to use the agent.", proxyStatus: 401))
             return
         }
         // AI Proxy tells the user when a reply is ready and the app is away: ask the first time it is used.
@@ -294,12 +302,14 @@ final class AgentSession {
         switch type {
         case "usage":
             let u = Self.usage(ev)
-            total.input += u.input
-            total.output += u.output
-            total.cacheRead += u.cacheRead
-            total.cacheWrite += u.cacheWrite
-            if let c = u.cost { total.cost = (total.cost ?? 0) + c }
+            total.add(u)
             pendingUsage = u
+            // The model searched the web on the way (OpenRouter ran it): a row with what it found.
+            if u.searches > 0 {
+                let pages = (ev["sources"] as? [[String: Any]] ?? []).map { "\($0["title"] as? String ?? "")\n\($0["url"] as? String ?? "")" }
+                items.append(Item(id: UUID().uuidString, kind: .tool, text: "", name: "web search", chip: u.searchLabel ?? "",
+                                  result: pages.joined(separator: "\n\n")))
+            }
         case "thinking_delta":
             let piece = ev["text"] as? String ?? ""
             if let i = items.indices.last, items[i].kind == .thinking, items[i].live {
@@ -350,7 +360,7 @@ final class AgentSession {
             if provider == "aiproxy", [401, 402, 429].contains(status) {
                 // The server's own words ("Add a card…", "Daily limit reached…").
                 let detail = ev["detail"] as? String ?? ""
-                let text = status == 401 ? "You're signed out of AI Proxy." : detail.isEmpty ? ev["message"] as? String ?? "error" : detail
+                let text = status == 401 ? "You're signed out of Traces AI." : detail.isEmpty ? ev["message"] as? String ?? "error" : detail
                 items.append(Item(id: UUID().uuidString, kind: .error, text: text, proxyStatus: status))
                 // A revoked or invalid key: signed out.
                 if live, status == 401 { AIProxy.shared.signOut() }
@@ -382,6 +392,8 @@ final class AgentSession {
         let model = ev["model"] as? String ?? ""
         let price = AppSettings.shared.openRouterInfo(model)?.price ?? Price.claude(model)
         u.cost = (ev["cost"] as? NSNumber)?.doubleValue ?? price?.cost(u)
+        u.searches = (ev["searches"] as? NSNumber)?.intValue ?? 0
+        u.searchCost = (ev["search_cost"] as? NSNumber)?.doubleValue
         return u
     }
 

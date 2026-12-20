@@ -43,7 +43,7 @@ pub fn aiproxy_connect_url(test: bool, state: String) -> String {
 /// sent, and the base URL must be on the server it was sent to (so a key never goes anywhere else).
 #[uniffi::export]
 pub fn aiproxy_parse_callback(callback: String, test: bool, state: String) -> Result<AiProxyAccount> {
-    let bad = |why: &str| CoreError::Invalid(format!("AI Proxy sign-in: {why}"));
+    let bad = |why: &str| CoreError::Invalid(format!("Traces AI sign-in: {why}"));
     let url = url::Url::parse(&callback).map_err(|_| bad("the reply wasn't a URL"))?;
     if url.scheme() != CALLBACK_SCHEME || url.host_str() != Some("aiproxy") {
         return Err(bad("the reply came back to the wrong place"));

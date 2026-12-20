@@ -25,17 +25,17 @@ struct ManageAccountSheet: View {
                     ManageWebView(request: req, loading: $loading)
                 } else {
                     ContentUnavailableView("Not signed in", systemImage: "person.crop.circle.badge.exclamationmark",
-                                           description: Text("Sign in to AI Proxy in Settings first."))
+                                           description: Text("Sign in to Traces AI in Settings first."))
                 }
             }
             .overlay { if loading, AIProxy.shared.signedIn { ProgressView() } }
-            .navigationTitle("AI Proxy account")
+            .navigationTitle("Traces AI account")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                if AIProxy.shared.isTest { ToolbarItem(placement: .principal) { HStack { Text("AI Proxy account").font(.headline); AIProxyTestBadge() } } }
+                if AIProxy.shared.isTest { ToolbarItem(placement: .principal) { HStack { Text("Traces AI account").font(.headline); AIProxyTestBadge() } } }
             }
         }
         #if os(macOS)

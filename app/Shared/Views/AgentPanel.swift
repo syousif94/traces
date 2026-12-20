@@ -22,39 +22,55 @@ struct AgentPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: compact ? 8 : 10) {
-                        if session.items.isEmpty { emptyState }
-                        if compact { compactItems } else { ForEach(visibleItems) { row($0) } }
-                        if session.running, session.items.last?.live != true {
-                            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").foregroundStyle(Theme.muted) }
-                                .font(.callout).id("running")
-                        }
-                        if let change = doc.pendingChange, !session.running { diffCard(change).id("diff") }
-                        Color.clear.frame(height: 1).id("bottom")
-                    }
-                    .padding(16)
+            // The list of chats and a chat are two pages: opening one pushes it in from the right, back
+            // slides the list in again from the left.
+            ZStack {
+                if session.items.isEmpty && doc.pendingChange == nil {
+                    ScrollView { emptyState.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
+                        .modifier(MoreBelowRule())
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                } else {
+                    transcript.transition(.move(edge: .trailing).combined(with: .opacity))
                 }
-                #if os(iOS)
-                // A tap on the messages puts the keyboard away (taps on rows still work).
-                .simultaneousGesture(TapGesture().onEnded {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                })
-                #endif
-                .onChange(of: session.items.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                // Streaming thinking grows the last row: keep it in view.
-                .onChange(of: session.items.last?.live == true ? session.items.last?.text.count : nil) { _, _ in
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
-                .onChange(of: doc.pendingChange?.added) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                .modifier(MoreBelowRule())
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .animation(.snappy(duration: 0.3), value: session.items.isEmpty)
             input
         }
         .sheet(isPresented: $showDiff) { ReviewDiffSheet(doc: doc) }
         .sheet(isPresented: $showManage) { ManageAccountSheet() }
         .sheet(isPresented: $showManagerState) { ManagerStateSheet(session: session) }
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: compact ? 8 : 10) {
+                    if compact { compactItems } else { ForEach(visibleItems) { row($0) } }
+                    if session.running, session.items.last?.live != true {
+                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").foregroundStyle(Theme.muted) }
+                            .font(.callout).id("running")
+                    }
+                    if let change = doc.pendingChange, !session.running { diffCard(change).id("diff") }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(16)
+            }
+            #if os(iOS)
+            // A tap on the messages puts the keyboard away (taps on rows still work).
+            .simultaneousGesture(TapGesture().onEnded {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            })
+            #endif
+            .onChange(of: session.items.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+            // Streaming thinking grows the last row: keep it in view.
+            .onChange(of: session.items.last?.live == true ? session.items.last?.text.count : nil) { _, _ in
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+            .onChange(of: doc.pendingChange?.added) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+            .modifier(MoreBelowRule())
+        }
     }
 
     /// As in Nurby: "Chat", with a back chevron to the project's list of chats while one is open;
@@ -122,12 +138,20 @@ struct AgentPanel: View {
                         }
                     }
                 }
+            } else if session.provider == "openai-api" {
+                Section("OpenAI model") {
+                    ForEach(AppSettings.shared.openAIModels.prefix(8)) { m in
+                        Button { session.setModel(m.id) } label: {
+                            if session.model == m.id { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
+                        }
+                    }
+                }
             } else if session.provider == "aiproxy" {
                 let settings = AppSettings.shared
                 let ids = settings.aiProxyModels.map(\.id)
                 let quick = ([session.model] + (AIProxy.shared.isTest ? [AIProxy.echoModel] : []) + settings.recentOpenRouterModels
                              + OpenRouter.suggested(settings.aiProxyModels)).filter { !$0.isEmpty && (ids.isEmpty || ids.contains($0)) }
-                Section(AIProxy.shared.isTest ? "AI Proxy (Test server)" : "AI Proxy") {
+                Section(AIProxy.shared.isTest ? "Traces AI (Test server)" : "Traces AI") {
                     ForEach(quick.indices.filter { quick.firstIndex(of: quick[$0]) == $0 }.map { quick[$0] }, id: \.self) { aiProxyButton($0) }
                 }
             } else {
@@ -139,9 +163,10 @@ struct AgentPanel: View {
             }
             Divider()
             Picker("Provider", selection: Binding(get: { session.provider }, set: { session.setProvider($0) })) {
-                Text("AI Proxy").tag("aiproxy")
-                Text("Claude (Anthropic API)").tag("anthropic")
-                Text("My OpenRouter key").tag("openrouter")
+Text("Traces AI").tag("aiproxy")
+                Text("OpenRouter").tag("openrouter")
+                Text("Anthropic").tag("anthropic")
+                Text("OpenAI").tag("openai-api")
             }
             .pickerStyle(.menu)
             if let openSettings { Button("All models…", systemImage: "list.bullet", action: openSettings) }
@@ -158,7 +183,10 @@ struct AgentPanel: View {
         .menuStyle(.button).buttonStyle(.plain).fixedSize()
         .accessibilityLabel("Model")
         .task { await AppSettings.shared.loadOpenRouterModels() }
-        .task(id: session.provider) { if session.provider == "aiproxy" { await AppSettings.shared.loadAIProxyModels() } }
+        .task(id: session.provider) {
+            if session.provider == "aiproxy" { await AppSettings.shared.loadAIProxyModels() }
+            if session.provider == "openai-api" { await AppSettings.shared.loadOpenAIModels() }
+        }
     }
 
     private func aiProxyButton(_ id: String) -> some View {
@@ -208,11 +236,11 @@ struct AgentPanel: View {
                 Image(systemName: "key.horizontal.fill").font(.system(size: 30)).foregroundStyle(palette.accent)
                     .frame(width: 68, height: 68).background(palette.accent.opacity(0.14), in: .circle)
                 Text("Design by describing it").font(.title3.weight(.bold))
-                Text("The agent edits this board's tscircuit code with the same tools you use, on a branch you review. Sign in to AI Proxy to pay as you go, or use your own Anthropic or OpenRouter key.")
+                Text("The agent edits this board's tscircuit code with the same tools you use, on a branch you review. Sign in to Traces AI to pay as you go, or use your own OpenRouter, Anthropic or OpenAI key.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 if let openSettings {
                     Button(action: openSettings) {
-                        Label(session.provider == "aiproxy" ? "Sign in to AI Proxy" : "Add an API key", systemImage: "plus").font(.subheadline.weight(.semibold))
+                        Label(session.provider == "aiproxy" ? "Sign in to Traces AI" : "Add an API key", systemImage: "plus").font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 18).frame(height: 40)
                             .background(palette.accent, in: .capsule).foregroundStyle(.white)
                     }
@@ -240,10 +268,13 @@ struct AgentPanel: View {
 
     /// On an empty chat: this project's saved chats (the manager's own, when it is on) to pick up.
     @ViewBuilder private var chatList: some View {
-        if !session.chats.isEmpty {
+        // Typing on the list searches it; sending starts a new chat as always.
+        let searching = !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let chats = session.chats.filter { $0.matches(session.draft) }
+        if !chats.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Chats").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
-                ForEach(session.chats) { c in
+                Text(searching ? "Chats saying that" : "Chats").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
+                ForEach(chats) { c in
                     Button { session.open(c) } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "bubble.left").font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)

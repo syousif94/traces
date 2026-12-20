@@ -334,7 +334,7 @@ fn attach(api: &str, key: &str, job: &str, call: &mut Call, on: &mut dyn FnMut(S
         pause(attempt, call.cancel);
     }
     call.unresolved = true;
-    Err(CoreError::Network("lost the connection to AI Proxy. The reply is kept there: open this chat again to carry on".into()))
+    Err(CoreError::Network("lost the connection to Traces AI. The reply is kept there: open this chat again to carry on".into()))
 }
 
 /// Why a job that didn't finish stopped, in the server's words.
@@ -401,10 +401,10 @@ pub(crate) enum Resume {
 /// (offline, signed in to another server): the record stays.
 pub(crate) fn check(pending: &Value, api: &str, key: &str) -> Result<Resume> {
     if pending["api"].as_str() != Some(api) {
-        return Err(CoreError::Invalid("this chat is waiting for a reply on another AI Proxy server".into()));
+        return Err(CoreError::Invalid("this chat is waiting for a reply on another Traces AI server".into()));
     }
     if key.is_empty() {
-        return Err(CoreError::Model("sign in to AI Proxy in Settings".into()));
+        return Err(CoreError::Model("sign in to Traces AI in Settings".into()));
     }
     let job = match pending["job"].as_str() {
         Some(id) => id.to_string(),

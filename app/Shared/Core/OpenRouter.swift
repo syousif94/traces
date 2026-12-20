@@ -59,6 +59,25 @@ enum OpenRouter {
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    static let openAIBase = "https://api.openai.com/v1"
+
+    /// OpenAI's chat models that can call tools, newest names first (its list has no names, prices or abilities).
+    static func openAIModels(key: String) async throws -> [Model] {
+        struct List: Decodable { struct M: Decodable { let id: String }; let data: [M] }
+        var req = URLRequest(url: URL(string: "\(openAIBase)/models")!)
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            throw APIError(message: "OpenAI \(http.statusCode): \((obj?["error"] as? [String: Any])?["message"] as? String ?? "")")
+        }
+        let other = ["audio", "realtime", "tts", "transcribe", "image", "embedding", "instruct", "search", "moderation", "codex"]
+        return try JSONDecoder().decode(List.self, from: data).data.map(\.id)
+            .filter { id in (id.hasPrefix("gpt-") || id.range(of: "^o[0-9]", options: .regularExpression) != nil) && !other.contains { id.contains($0) } }
+            .sorted(by: >)
+            .map { Model(id: $0, name: $0, acceptsImages: true, price: nil) }
+    }
+
     /// The newest of a few well-known tool models, for the quick menu.
     static func suggested(_ models: [Model]) -> [String] {
         var out: [String] = []

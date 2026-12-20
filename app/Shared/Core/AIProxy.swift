@@ -24,11 +24,10 @@ final class AIProxy {
         let test_mode: Bool?
     }
 
-    /// The developer setting "AI Proxy server": Live (real money) or Test (Stripe test mode).
+    /// Which server: Live (real money), or Test (Stripe test mode) when launched with `-aiproxyTest`.
     var server: Server {
         didSet {
             guard server != oldValue else { return }
-            d.set(server.rawValue, forKey: "aiProxyServer")
             load()
             Push.shared.register()
             AppSettings.shared.aiProxyServerChanged()
@@ -48,7 +47,9 @@ final class AIProxy {
     static let echoModel = "aiproxy/echo"
 
     private init() {
-        server = Server(rawValue: d.string(forKey: "aiProxyServer") ?? "") ?? .live
+        // Live, always: Settings has no switch any more. The Test server (Stripe test mode, the free
+        // Echo model) is for development, picked with the launch argument `-aiproxyTest`.
+        server = ProcessInfo.processInfo.arguments.contains("-aiproxyTest") ? .test : .live
         load()
     }
 
@@ -139,7 +140,7 @@ final class AIProxy {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 401 { signOut(); return }
             guard (200..<300).contains(code) else {
-                statusError = Self.message(data) ?? "AI Proxy answered \(code)"
+                statusError = Self.message(data) ?? "Traces AI answered \(code)"
                 return
             }
             struct Wrap: Decodable { let data: Status }

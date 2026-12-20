@@ -27,11 +27,19 @@ struct SettingsView: View {
             Form {
                 Section {
                     Picker("Provider", selection: $providerTab) {
-                        Text("AI Proxy").tag("aiproxy")
-                        Text("Anthropic key").tag("anthropic")
-                        Text("My OpenRouter key").tag("openrouter")
+                        Text("Traces AI").tag("aiproxy")
+                        Text("OpenRouter").tag("openrouter")
+                        Text("Anthropic").tag("anthropic")
+                        Text("OpenAI").tag("openai-api")
                     }
                     .pickerStyle(.menu)
+                } footer: {
+                    switch providerTab {
+                    case "aiproxy": Text("Traces AI is the easy way: sign in with your email, no API keys. Claude, GPT, Gemini and the rest on one bill, paid by card with a daily limit you set. The agent keeps working when you leave the app and a notification tells you when it is done. It can search the web.")
+                    case "openrouter": Text("Your own OpenRouter key: any model that can call tools, billed to your OpenRouter account. It can search the web (about $0.007 a search, on the same bill).")
+                    case "openai-api": Text("Your own OpenAI key: GPT models, straight from OpenAI, billed to your OpenAI account.")
+                    default: Text("Your own Anthropic key: Claude models, straight from Anthropic, billed to your Claude Console account.")
+                    }
                 }
                 if providerTab == "aiproxy" {
                     aiProxySection
@@ -66,6 +74,24 @@ struct SettingsView: View {
                     } header: { Text("Claude (Anthropic API)") } footer: {
                         Text("The key is stored in the Keychain and sent only to api.anthropic.com. Requests opt in to server-side fallbacks, so a refused turn can be retried on a fallback model. Prices are dollars per million input / output tokens, at Anthropic's list rates.")
                     }
+                } else if providerTab == "openai-api" {
+                    Section {
+                        SecureField("OpenAI API key", text: $settings.openAIKey)
+                            .textContentType(.password)
+                        HStack {
+                            TextField("Model", text: $settings.openAIModel)
+                            Menu {
+                                ForEach(settings.openAIModels) { m in Button(m.name) { settings.openAIModel = m.id } }
+                            } label: { Image(systemName: "list.bullet") }
+                            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
+                            .disabled(settings.openAIModels.isEmpty)
+                            .accessibilityLabel("Choose an OpenAI model")
+                        }
+                        if let e = settings.openAIError { Text(e).font(.footnote).foregroundStyle(.red) }
+                    } header: { Text("OpenAI") } footer: {
+                        Text("The key is stored in the Keychain and sent only to api.openai.com. Get one at [platform.openai.com](https://platform.openai.com/api-keys). OpenAI's list has no prices, so chats on these models show tokens, not dollars.")
+                    }
+                    .task(id: settings.openAIKey) { await settings.loadOpenAIModels() }
                 } else {
                     Section {
                         SecureField("OpenRouter API key", text: $settings.openRouterKey)
@@ -105,14 +131,6 @@ struct SettingsView: View {
                 }
                 #endif
                 Section {
-                    Picker("AI Proxy server", selection: $proxy.server) {
-                        Text("Live").tag(AIProxy.Server.live)
-                        Text("Test").tag(AIProxy.Server.test)
-                    }
-                } header: { Text("Developer") } footer: {
-                    Text("Test uses Stripe test mode and separate accounts: any @example.com email signs in with code 000000, and the free Echo model replies with your message. Each server keeps its own sign-in.")
-                }
-                Section {
                     LabeledContent("tscircuit engine", value: EngineBridge.shared.version)
                     LabeledContent("Core", value: coreVersion())
                 } header: { Text("About") } footer: {
@@ -140,7 +158,7 @@ extension SettingsView {
                 .onChange(of: settings.managerEnabled) { _, _ in AppRouter.shared.document?.resetAgent() }
             if settings.managerEnabled {
                 Picker("Runs on", selection: $settings.managerProvider) {
-                    Text("AI Proxy").tag("aiproxy")
+                    Text("Traces AI").tag("aiproxy")
                     Text("Claude (Anthropic API)").tag("anthropic")
                     Text("My OpenRouter key").tag("openrouter")
                 }
@@ -204,7 +222,7 @@ extension SettingsView {
             }
         } header: {
             HStack(spacing: 6) {
-                Text("AI Proxy")
+                Text("Traces AI")
                 if proxy.isTest { AIProxyTestBadge() }
             }
         } footer: {
@@ -270,7 +288,7 @@ struct OpenRouterModelList: View {
             }
         }
         .searchable(text: $search, prompt: "Search models")
-        .navigationTitle(manager ? "Manager's model" : aiProxy ? "AI Proxy model" : "OpenRouter model")
+        .navigationTitle(manager ? "Manager's model" : aiProxy ? "Traces AI model" : "OpenRouter model")
         .task { if aiProxy { await settings.loadAIProxyModels() } else { await settings.loadOpenRouterModels() } }
         .safeAreaInset(edge: .bottom) {
             Text("Only models that can call tools are listed. Prices are dollars per million input / output tokens; \(Image(systemName: "eye")) reads images.")

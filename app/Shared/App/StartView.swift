@@ -142,9 +142,10 @@ struct StartView: View {
         let settings = AppSettings.shared
         return Menu {
             Picker("Model", selection: Binding(get: { settings.provider }, set: { settings.provider = $0 })) {
-                Text("AI Proxy").tag("aiproxy")
-                Text("Claude (Anthropic API)").tag("anthropic")
-                Text("My OpenRouter key").tag("openrouter")
+Text("Traces AI").tag("aiproxy")
+                Text("OpenRouter").tag("openrouter")
+                Text("Anthropic").tag("anthropic")
+                Text("OpenAI").tag("openai-api")
             }
         } label: {
             HStack(spacing: 4) {

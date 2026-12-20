@@ -2,8 +2,10 @@ import Foundation
 import Observation
 
 /// App-wide model settings. Per-project provider/model live in `.traceworks/settings.json`; the API
-/// keys are in the Keychain. Providers: "anthropic" (Claude API), "openrouter" (your own key) and
-/// "aiproxy" (AI Proxy, `AIProxy`: the OpenRouter provider on the proxy's base URL with its key).
+/// keys are in the Keychain. Providers: "aiproxy" (Traces AI: the AI Proxy, `AIProxy`, which is the
+/// OpenRouter provider on the proxy's base URL with its key), "openrouter", "anthropic" (Claude API) and
+/// "openai-api" (OpenAI's own API; not "openai", which old projects used for a local provider), each of
+/// the last three with the user's own key.
 @Observable @MainActor
 final class AppSettings {
     static let shared = AppSettings()
@@ -14,6 +16,11 @@ final class AppSettings {
     var anthropicKey: String { didSet { Keychain.set(anthropicKey, for: "anthropic") } }
     var openRouterModel: String { didSet { rememberOpenRouterModel() } }
     var openRouterKey: String { didSet { Keychain.set(openRouterKey, for: "openrouter") } }
+    var openAIModel: String { didSet { d.set(openAIModel, forKey: "openAIModel") } }
+    var openAIKey: String { didSet { Keychain.set(openAIKey, for: "openai"); openAIModels = []; openAIError = nil } }
+    /// OpenAI's chat models for the saved key (no prices: its list has none).
+    private(set) var openAIModels: [OpenRouter.Model] = []
+    private(set) var openAIError: String?
     var aiProxyModel: String { didSet { d.set(aiProxyModel, forKey: "aiProxyModel") } }
     /// The provider new boards start on (the home screen's agent): the one last picked in any board.
     var provider: String { didSet { d.set(provider, forKey: "provider") } }
@@ -47,6 +54,8 @@ final class AppSettings {
         openRouterModel = d.string(forKey: "openRouterModel") ?? ""
         openRouterKey = Keychain.get("openrouter") ?? ""
         aiProxyModel = d.string(forKey: "aiProxyModel") ?? ""
+        openAIModel = d.string(forKey: "openAIModel") ?? ""
+        openAIKey = Keychain.get("openai") ?? ""
         recentOpenRouterModels = d.stringArray(forKey: "recentOpenRouterModels") ?? []
         // Before this was remembered: OpenRouter if that's the only key there is.
         let ak = Keychain.get("anthropic") ?? "", ok = Keychain.get("openrouter") ?? ""
@@ -74,7 +83,22 @@ final class AppSettings {
     func hasKey(_ provider: String) -> Bool {
         if provider == "anthropic", Self.anthropicBase != nil { return true }
         if provider == "aiproxy" { return AIProxy.shared.signedIn }
-        return !(provider == "openrouter" ? openRouterKey : anthropicKey).trimmingCharacters(in: .whitespaces).isEmpty
+        let key = provider == "openrouter" ? openRouterKey : provider == "openai-api" ? openAIKey : anthropicKey
+        return !key.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    func loadOpenAIModels() async {
+        let key = openAIKey.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, openAIModels.isEmpty else { return }
+        do {
+            let list = try await OpenRouter.openAIModels(key: key)
+            guard key == openAIKey.trimmingCharacters(in: .whitespaces) else { return }
+            openAIModels = list
+            openAIError = nil
+            if openAIModel.isEmpty { openAIModel = list.first?.id ?? "" }
+        } catch {
+            openAIError = "Couldn't load OpenAI's models: \(error.localizedDescription)"
+        }
     }
 
     /// AI Proxy's models: the proxy's list once signed in (else OpenRouter's, for choosing ahead),
@@ -84,7 +108,7 @@ final class AppSettings {
         return AIProxy.shared.isTest ? [Self.echo] + list.filter { $0.id != AIProxy.echoModel } : list
     }
 
-    static let echo = OpenRouter.Model(id: AIProxy.echoModel, name: "AI Proxy: Echo (test, free)", acceptsImages: false, price: nil)
+    static let echo = OpenRouter.Model(id: AIProxy.echoModel, name: "Traces AI: Echo (test, free)", acceptsImages: false, price: nil)
 
     func aiProxyInfo(_ id: String) -> OpenRouter.Model? { aiProxyModels.first { $0.id == id } }
 
@@ -129,6 +153,7 @@ final class AppSettings {
         switch provider {
         case "openrouter": openRouterModel
         case "aiproxy": aiProxyModel
+        case "openai-api": openAIModel
         default: anthropicModel
         }
     }
@@ -181,7 +206,7 @@ final class AppSettings {
         }
         if hasKey("aiproxy") {
             let ids = some([aiProxyModel] + OpenRouter.suggested(aiProxyModels) + recentOpenRouterModels.filter { id in aiProxyModels.contains { $0.id == id } })
-            out += ids.map { WorkerModel(id: "aiproxy:\($0)", name: "\(openRouterName($0)) (AI Proxy)", price: aiProxyInfo($0)?.price, vision: aiProxyInfo($0)?.acceptsImages ?? true) }
+            out += ids.map { WorkerModel(id: "aiproxy:\($0)", name: "\(openRouterName($0)) (Traces AI)", price: aiProxyInfo($0)?.price, vision: aiProxyInfo($0)?.acceptsImages ?? true) }
         }
         if hasKey("openrouter") {
             let ids = some([openRouterModel] + recentOpenRouterModels + OpenRouter.suggested(openRouterModels))
@@ -214,6 +239,11 @@ final class AppSettings {
             return ModelConfig(provider: "openrouter", baseUrl: OpenRouter.base, model: model, apiKey: openRouterKey,
                                vision: openRouterInfo(model)?.acceptsImages ?? true, effort: "", background: false)
         }
+        if provider == "openai-api" {
+            // The same Chat Completions form on OpenAI's own server (the core sends it without OpenRouter's extras).
+            return ModelConfig(provider: "openai-api", baseUrl: OpenRouter.openAIBase, model: model ?? openAIModel, apiKey: openAIKey,
+                               vision: true, effort: "", background: false)
+        }
         if let base = Self.anthropicBase {
             return ModelConfig(provider: "anthropic", baseUrl: base, model: model ?? anthropicModel, apiKey: anthropicKey.isEmpty ? "local" : anthropicKey, vision: true, effort: effort, background: false)
         }
@@ -228,7 +258,11 @@ final class AppSettings {
         if provider == "aiproxy" {
             let model = model ?? aiProxyModel
             if model == AIProxy.echoModel { return "Echo" }
-            return model.isEmpty ? "AI Proxy" : openRouterName(model)
+            return model.isEmpty ? "Traces AI" : openRouterName(model)
+        }
+        if provider == "openai-api" {
+            let model = model ?? openAIModel
+            return model.isEmpty ? "OpenAI" : model
         }
         return Price.claudeName(model ?? anthropicModel).replacingOccurrences(of: "Claude ", with: "")
     }
