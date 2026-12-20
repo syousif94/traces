@@ -57,16 +57,21 @@ struct AgentPanel: View {
         .sheet(isPresented: $showManagerState) { ManagerStateSheet(session: session) }
     }
 
-    /// Just the chat controls, as in Nurby: new chat (and the cost) on the left, history and
-    /// settings on the right. The model is chosen in the message box.
+    /// As in Nurby: "Chat", with a back chevron to the project's list of chats while one is open;
+    /// the cost, new chat and settings on the right. An empty chat is the list, so it has neither
+    /// button. The model is chosen in the message box.
     private var header: some View {
-        HStack(spacing: 10) {
-            Button { session.newThread() } label: { HeaderIcon(symbol: "square.and.pencil") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("New chat")
-                .disabled(session.items.isEmpty || session.running)
-            if session.total.promptTokens > 0 { threadCost }
+        let inChat = !session.items.isEmpty
+        return HStack(spacing: 8) {
+            if inChat {
+                Button { session.newThread() } label: { HeaderIcon(symbol: "chevron.left") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("All chats")
+                    .disabled(session.running)
+            }
+            Text("Chat").font(.headline).padding(.leading, inChat ? 2 : 6)
             Spacer(minLength: 4)
+            if session.total.promptTokens > 0 { threadCost }
             if session.isManager {
                 Button { session.refreshState(); showManagerState = true } label: {
                     HeaderIcon(symbol: "checklist")
@@ -81,17 +86,12 @@ struct AgentPanel: View {
                 }
                 .buttonStyle(.plain).accessibilityLabel("Manager's todos and progress")
             }
-            Menu {
-                let others = session.chats
-                if others.isEmpty { Text("No saved chats yet") }
-                ForEach(others.prefix(12)) { c in
-                    Button { session.open(c) } label: { Text(c.title); Text(subtitle(c)) }
-                }
-            } label: { HeaderIcon(symbol: "clock.arrow.circlepath") }
-            .menuStyle(.button).buttonStyle(.plain).fixedSize()
-            .disabled(session.running)
-            .accessibilityLabel("Chat history")
-            .onAppear { session.refreshChats() }
+            if inChat {
+                Button { session.newThread() } label: { HeaderIcon(symbol: "square.and.pencil") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("New chat")
+                    .disabled(session.running)
+            }
             if let openSettings {
                 Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.buttonStyle(.plain).accessibilityLabel("Settings")
             }
@@ -99,8 +99,10 @@ struct AgentPanel: View {
                 Button(action: onClose) { HeaderIcon(symbol: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close agent")
             }
         }
+        .frame(minHeight: 34)
         .tint(.primary)
         .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4)
+        .onAppear { session.refreshChats() }
     }
 
     private func subtitle(_ c: AgentSession.Chat) -> String {
@@ -231,7 +233,34 @@ struct AgentPanel: View {
                     }
                     .buttonStyle(.plain)
                 }
+                chatList
             }
+        }
+    }
+
+    /// On an empty chat: this project's saved chats (the manager's own, when it is on) to pick up.
+    @ViewBuilder private var chatList: some View {
+        if !session.chats.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Chats").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
+                ForEach(session.chats) { c in
+                    Button { session.open(c) } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bubble.left").font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(c.title).font(.subheadline).lineLimit(1)
+                                Text(subtitle(c)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 8).frame(height: 46)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 10)
         }
     }
 

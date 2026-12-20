@@ -82,7 +82,7 @@ struct SettingsView: View {
                         Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account. The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
                     }
                 }
-                managerSection
+                if AppSettings.managerAvailable { managerSection }
                 if let doc {
                     Section {
                         Toggle("Network tools (parts and registry search)", isOn: $networkTools)

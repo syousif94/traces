@@ -22,6 +22,9 @@ final class AppSettings {
     var agentAPIEnabled: Bool { didSet { d.set(agentAPIEnabled, forKey: "agentAPIEnabled") } }
     /// The manager: one chat across all boards, on its own (strongest) model, which delegates larger
     /// jobs to the other models. Off: each board has its own agent and chats.
+    /// The manager is switched off for now: with this false it never runs and Settings doesn't show
+    /// it (the saved choice is kept for when it comes back). Everything else of it stays in place.
+    static let managerAvailable = false
     var managerEnabled: Bool { didSet { d.set(managerEnabled, forKey: "managerEnabled") } }
     var managerProvider: String { didSet { d.set(managerProvider, forKey: "managerProvider") } }
     /// The manager's model on each provider ("" on OpenRouter and AI Proxy: the one picked there).
@@ -50,7 +53,7 @@ final class AppSettings {
         let first = d.string(forKey: "provider") ?? (ak.isEmpty && !ok.isEmpty ? "openrouter" : "anthropic")
         provider = first
         agentAPIEnabled = d.object(forKey: "agentAPIEnabled") as? Bool ?? true
-        managerEnabled = d.object(forKey: "managerEnabled") as? Bool ?? true
+        managerEnabled = Self.managerAvailable && (d.object(forKey: "managerEnabled") as? Bool ?? true)
         managerProvider = d.string(forKey: "managerProvider") ?? first
         managerAnthropicModel = d.string(forKey: "managerAnthropicModel") ?? "claude-fable-5-2"
         managerOpenRouterModel = d.string(forKey: "managerOpenRouterModel") ?? ""
