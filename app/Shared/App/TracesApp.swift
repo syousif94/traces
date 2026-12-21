@@ -7,8 +7,8 @@ struct TracesApp: App {
 
     var body: some Scene {
         #if os(macOS)
-        // The projects window, then a window for each open board.
-        Window("Projects", id: SceneID.library) {
+        // Projects windows (the start page; ⌘N opens another), then a window for each open board.
+        WindowGroup("Projects", id: SceneID.library) {
             RootView().frame(minWidth: 1100, minHeight: 680)
         }
         .windowStyle(.hiddenTitleBar)
@@ -50,7 +50,7 @@ struct BoardWindow: View {
         ZStack {
             EngineHostView()
             if let doc {
-                StudioWorkspace(doc: doc, onClose: { openWindow(id: SceneID.library) })
+                StudioWorkspace(doc: doc, onClose: { ProjectsWindows.show(openWindow) })
             }
         }
         .navigationTitle(doc?.name ?? "Traces")
@@ -64,6 +64,8 @@ struct BoardWindow: View {
     private func load() {
         guard doc == nil else { return }
         let router = AppRouter.shared
+        // A relaunch can bring back board windows alone, with no projects window to start the app.
+        router.launch(openWindow: openWindow, store: nil)
         // Not in the router: a window macOS brought back from the last run. Open its board again.
         guard let url, let d = router.document(at: url) ?? (try? DocumentModel(url: url)) else {
             dismissWindow()
@@ -83,8 +85,45 @@ struct BoardWindow: View {
 }
 #endif
 
+#if os(macOS)
+/// The projects windows that are open, so a board's home button can bring one forward instead of
+/// opening another.
+@MainActor enum ProjectsWindows {
+    private final class Ref { weak var window: NSWindow?; init(_ w: NSWindow) { window = w } }
+    private static var open: [Ref] = []
+
+    static func add(_ window: NSWindow) {
+        open.removeAll { $0.window == nil || $0.window === window }
+        open.append(Ref(window))
+    }
+
+    /// The projects window used last comes forward; with none open, a new one.
+    static func show(_ openWindow: OpenWindowAction) {
+        if let w = open.last(where: { $0.window?.isVisible == true })?.window { w.makeKeyAndOrderFront(nil) }
+        else { openWindow(id: SceneID.library) }
+    }
+
+    /// Sits in a projects window and reports it.
+    struct Probe: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSView { V() }
+        func updateNSView(_ view: NSView, context: Context) {}
+        final class V: NSView {
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                if let window { ProjectsWindows.add(window) }
+            }
+        }
+    }
+}
+#endif
+
 struct RootView: View {
+    #if os(macOS)
+    // One library for every projects window.
+    @State private var store = AppRouter.shared.store ?? ProjectStore()
+    #else
     @State private var store = ProjectStore()
+    #endif
     @State private var doc: DocumentModel?
     @State private var error: String?
 
@@ -94,6 +133,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
     #endif
 
     var body: some View {
@@ -115,15 +155,14 @@ struct RootView: View {
             }
         }
         .alert("Couldn't open project", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
+        #if os(macOS)
+        .background(ProjectsWindows.Probe())
+        .task { AppRouter.shared.launch(openWindow: openWindow, store: store) }
+        #else
         .task {
             AppRouter.shared.store = store
             AppRouter.shared.open = { url, scoped, new in openProject(url, scoped: scoped, new: new) }
-            #if os(macOS)
-            if AppSettings.shared.agentAPIEnabled { AgentAPI.shared.start() }
-            Updater.shared.start()
-            #endif
             // UI-test / demo hook: open a project folder given on the command line.
-            // (On the Mac `-open` can be given more than once: each board gets its window.)
             let args = CommandLine.arguments
             let folders = args.indices.filter { args[$0] == "-open" && $0 + 1 < args.count }.map { args[$0 + 1] }
             if !folders.isEmpty {
@@ -135,6 +174,7 @@ struct RootView: View {
             }
             AppRouter.shared.ready()
         }
+        #endif
         // Back from the background: a model call AI Proxy finished meanwhile is picked up.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { AppRouter.shared.resumePending() }
@@ -151,14 +191,27 @@ struct RootView: View {
         StudioWorkspace(doc: doc, onClose: close)
     }
 
+    /// iOS: the studio slides in over the start page. Mac: the board gets its own window (the one
+    /// it has, if it is open already) and this projects window closes.
     @discardableResult
     private func openProject(_ url: URL, scoped: Bool, prompt: String? = nil, new: Bool = false) -> DocumentModel? {
         let router = AppRouter.shared
-        // Open already: show it again (the Mac brings its window forward).
+        #if os(macOS)
+        do {
+            router.openWindow = openWindow
+            let d = try router.openBoard(url, scoped: scoped, prompt: prompt, new: new)
+            dismissWindow()
+            return d
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+        #else
+        // Open already: show it again.
         if let d = router.document(at: url) {
             if scoped { url.stopAccessingSecurityScopedResource() }
             router.front(d)
-            show(d)
+            withAnimation(.push) { presented = true }
             if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
             return d
         }
@@ -166,26 +219,16 @@ struct RootView: View {
             let d = try DocumentModel(url: url, securityScoped: scoped)
             // New boards start on the schematic.
             if new { d.viewMode = .schematic }
-            #if os(iOS)
             if let doc { doc.close(); router.remove(doc) }
             doc = d
-            #endif
             router.add(d)
-            show(d)
+            withAnimation(.push) { presented = true }
             if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
             return d
         } catch {
             self.error = error.localizedDescription
             return nil
         }
-    }
-
-    /// iOS: slide the studio in. Mac: the board's own window (the one it has, if it has one).
-    private func show(_ d: DocumentModel) {
-        #if os(macOS)
-        openWindow(id: SceneID.board, value: d.url.standardizedFileURL)
-        #else
-        withAnimation(.push) { presented = true }
         #endif
     }
 
@@ -231,12 +274,15 @@ private struct PushedAside: ViewModifier {
 #if os(macOS)
 struct TracesCommands: Commands {
     @FocusedValue(\.document) private var doc
+    @Environment(\.openWindow) private var openWindow
     var body: some Commands {
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { Task { await Updater.shared.checkFromMenu() } }
         }
-        // No "New Window": boards open from the projects window, each in its own.
-        CommandGroup(replacing: .newItem) {}
+        // ⌘N: another projects window (boards open from one, each in its own window).
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") { openWindow(id: SceneID.library) }.keyboardShortcut("n")
+        }
         CommandGroup(replacing: .undoRedo) {
             // Text fields keep their own undo; elsewhere ⌘Z undoes board edits.
             Button("Undo") {

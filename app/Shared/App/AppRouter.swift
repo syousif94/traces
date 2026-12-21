@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import SwiftUI
+#endif
 
 /// What the manager needs of the app outside any one board: the library, the open boards and a
 /// way to open or switch to one. `RootView` fills it in.
@@ -13,6 +16,57 @@ final class AppRouter {
     /// Open a board folder in the studio (security-scoped? new?), or bring it to the front when it
     /// is open already. Nothing back: it couldn't be opened.
     var open: ((URL, Bool, Bool) -> DocumentModel?)?
+
+    #if os(macOS)
+    /// Opens windows from outside any view; every projects and board window hands over its own as it
+    /// appears, so it doesn't depend on a window that has since closed.
+    var openWindow: OpenWindowAction?
+    private var launched = false
+
+    /// Once per run, from the first window up (a projects window, or a board window macOS brought
+    /// back): the library, the agent API, updates and the command line's boards.
+    func launch(openWindow: OpenWindowAction, store: ProjectStore?) {
+        self.openWindow = openWindow
+        guard !launched else { return }
+        launched = true
+        let store = self.store ?? store ?? ProjectStore()
+        self.store = store
+        open = { [unowned self] url, scoped, new in try? openBoard(url, scoped: scoped, new: new) }
+        if AppSettings.shared.agentAPIEnabled { AgentAPI.shared.start() }
+        Updater.shared.start()
+        // UI-test / demo hook: open project folders given on the command line (`-open` can be given
+        // more than once: each board gets its window).
+        let args = CommandLine.arguments
+        let folders = args.indices.filter { args[$0] == "-open" && $0 + 1 < args.count }.map { args[$0 + 1] }
+        if !folders.isEmpty {
+            for f in folders { _ = try? openBoard(URL(fileURLWithPath: f), scoped: false) }
+        } else if args.contains("-openFirst"), let first = store.items.first {
+            _ = try? openBoard(first.url, scoped: false)
+        } else if args.contains("-newFromTemplate"), let t = store.demoTemplate {
+            if let u = try? store.create(from: t, name: "esp32-s3-devboard") { _ = try? openBoard(u, scoped: false, new: true) }
+        }
+        ready()
+    }
+
+    /// Opens the board at `url` in its own window, or brings the window it has forward.
+    @discardableResult
+    func openBoard(_ url: URL, scoped: Bool, prompt: String? = nil, new: Bool = false) throws -> DocumentModel {
+        let d: DocumentModel
+        if let open = document(at: url) {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            front(open)
+            d = open
+        } else {
+            d = try DocumentModel(url: url, securityScoped: scoped)
+            // New boards start on the schematic.
+            if new { d.viewMode = .schematic }
+            add(d)
+        }
+        openWindow?(id: SceneID.board, value: d.url.standardizedFileURL)
+        if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
+        return d
+    }
+    #endif
 
     func document(at url: URL) -> DocumentModel? {
         let path = url.standardizedFileURL.path
