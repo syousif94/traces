@@ -198,9 +198,10 @@ struct PanelsButton: View {
     var shown: Bool
     var symbol: String
     var blocked = false
+    var name: String?
     var action: () -> Void
     var body: some View {
-        let name = shown ? "Hide panels" : "Show panels"
+        let name = name ?? (shown ? "Hide panels" : "Show panels")
         Button { if !blocked { action() } } label: {
             Image(systemName: symbol).font(.system(size: 19))
                 .foregroundStyle(shown ? palette.accent : Color.primary)

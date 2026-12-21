@@ -6,6 +6,7 @@ struct AgentPanel: View {
     @Bindable var doc: DocumentModel
     var compact = false
     var onClose: (() -> Void)?
+    var closeSymbol = "xmark"
     var openSettings: (() -> Void)?
     /// Room kept on the right for a camera that the panel runs past (`StudioWorkspace.cameraStrip`),
     /// so the input stays out from under it.
@@ -110,7 +111,7 @@ struct AgentPanel: View {
                     Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.buttonStyle(.plain).accessibilityLabel("Settings")
                 }
                 if let onClose {
-                    Button(action: onClose) { HeaderIcon(symbol: "xmark") }.buttonStyle(.plain).accessibilityLabel("Close agent")
+                    Button(action: onClose) { HeaderIcon(symbol: closeSymbol) }.buttonStyle(.plain).accessibilityLabel("Hide chat")
                 }
             }
         }
