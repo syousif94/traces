@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -36,6 +37,7 @@ final class ProjectStore {
 
     init() {
         reload()
+        refreshUntouched()
         seedDemo()
     }
 
@@ -99,6 +101,16 @@ final class ProjectStore {
         var dest = Self.libraryURL.appendingPathComponent(base, isDirectory: true)
         var n = 2
         while fm.fileExists(atPath: dest.path) { dest = Self.libraryURL.appendingPathComponent("\(base)-\(n)", isDirectory: true); n += 1 }
+        try copy(template, to: dest)
+        reload()
+        Thumbnails.generate(for: dest)
+        return dest
+    }
+
+    /// Copies a template to `dest` and makes it a board: package name, agent settings, and a note of
+    /// which template it is and what that looked like (`refreshUntouched`).
+    private func copy(_ template: URL, to dest: URL) throws {
+        let fm = FileManager.default
         try fm.copyItem(at: template, to: dest)
         // Name the package after the folder so the tsci CLI agrees with the app.
         let pkg = dest.appendingPathComponent("package.json")
@@ -114,9 +126,74 @@ final class ProjectStore {
         if let d = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) {
             try? d.write(to: dir.appendingPathComponent("settings.json"))
         }
-        reload()
-        Thumbnails.generate(for: dest)
-        return dest
+        let stamp = ["template": template.lastPathComponent, "hash": Self.contentHash(template)]
+        if let d = try? JSONSerialization.data(withJSONObject: stamp, options: [.prettyPrinted, .sortedKeys]) {
+            try? d.write(to: dir.appendingPathComponent("template.json"))
+        }
+    }
+
+    // MARK: Boards that are still the template
+
+    /// The demo board as releases before the stamp shipped it: boards made then carry no stamp.
+    private static let earlierDemoHashes: Set<String> = ["a8a16ecd16d181fb1d91b5da9f7d47807637e0a1105119abc9d35a258e4b97f6"]
+
+    /// A board in the library that is still exactly the template it was made from (no edits, no
+    /// chats) is replaced with the template this version ships, so the example keeps up with the app.
+    /// Anything the user has touched is left alone. The old copy goes to the Trash on the Mac.
+    private func refreshUntouched() {
+        let fm = FileManager.default
+        var changed = false
+        for item in items where !item.external {
+            let dir = item.url.appendingPathComponent(".traceworks", isDirectory: true)
+            let stamp = (try? Data(contentsOf: dir.appendingPathComponent("template.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
+            let current = Self.contentHash(item.url)
+            let template: URL?
+            if let stamp {
+                guard stamp["hash"] == current else { continue }
+                template = templates().first { $0.lastPathComponent == stamp["template"] }
+            } else {
+                guard Self.earlierDemoHashes.contains(current) else { continue }
+                template = demoTemplate
+            }
+            guard let template, Self.contentHash(template) != current else { continue }
+            let threads = (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("threads").path)) ?? []
+            guard threads.isEmpty else { continue }
+            do {
+                #if os(macOS)
+                try fm.trashItem(at: item.url, resultingItemURL: nil)
+                #else
+                try fm.removeItem(at: item.url)
+                #endif
+                Thumbnails.remove(for: item.url)
+                try copy(template, to: item.url)
+                Thumbnails.generate(for: item.url)
+                changed = true
+            } catch {}
+        }
+        if changed { reload() }
+    }
+
+    /// A hash of a board's own files: everything but hidden entries (.git, .traceworks), node_modules
+    /// and package.json, whose name the app rewrites.
+    static func contentHash(_ folder: URL) -> String {
+        let fm = FileManager.default
+        let root = folder.standardizedFileURL.path
+        var files: [String] = []
+        if let e = fm.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            for case let url as URL in e {
+                if url.lastPathComponent == "node_modules" { e.skipDescendants(); continue }
+                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let rel = String(url.standardizedFileURL.path.dropFirst(root.count + 1))
+                if rel != "package.json" { files.append(rel) }
+            }
+        }
+        var hash = SHA256()
+        for rel in files.sorted() {
+            hash.update(data: Data(rel.utf8)); hash.update(data: Data([0]))
+            hash.update(data: (try? Data(contentsOf: folder.appendingPathComponent(rel))) ?? Data()); hash.update(data: Data([0]))
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     func remember(_ url: URL) {
