@@ -77,4 +77,7 @@ targets:
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_IDENTITY: "-"
+        # Empty on purpose: without a file of its own, SelfStore signs the Mac app with the iOS target's
+        # entitlements (same Traces.app wrapper name), and aps-environment without a profile stops it launching.
+        CODE_SIGN_ENTITLEMENTS: Mac/Traces.entitlements
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
