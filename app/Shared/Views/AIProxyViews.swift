@@ -11,6 +11,59 @@ struct AIProxyTestBadge: View {
     }
 }
 
+/// Traces AI's mark: a sparkle on the accent, in a rounded tile.
+/// (These three views are in Nurby's SettingsView too; keep the two in step.)
+struct AIProxyMark: View {
+    var size: CGFloat = 46
+
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(LinearGradient(colors: [Theme.accent, Color(hex: 0x1C7C8C)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: .rect(cornerRadius: size * 0.28, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// One thing Traces AI gives you, in the signed-out card.
+struct AIProxyPerk: View {
+    let symbol: String
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol).font(.footnote).foregroundStyle(Theme.accent).frame(width: 20)
+            Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Today's spend, with a bar against the daily limit when there is one (orange from 90%).
+struct AIProxySpendMeter: View {
+    let spent: Double
+    let limit: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("Today")
+                Spacer()
+                Text(Usage.dollars(spent)).fontWeight(.semibold)
+                if let limit { Text("of \(Usage.dollars(limit))").foregroundStyle(.secondary) }
+            }
+            .monospacedDigit()
+            if let limit, limit > 0 {
+                ProgressView(value: min(max(spent, 0), limit), total: limit)
+                    .tint(spent >= limit * 0.9 ? Color.orange : Theme.accent)
+                    .accessibilityLabel("Today's spend against the daily limit")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 /// The AI Proxy account dashboard (card, receipts, daily limit, usage), signed in with the stored key.
 /// Stripe pages open in the same view. Nothing is kept between presentations; closing refreshes the
 /// status (a 401 there means this app was disconnected: signed out).

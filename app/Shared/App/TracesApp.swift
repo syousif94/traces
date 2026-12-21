@@ -17,6 +17,11 @@ struct TracesApp: App {
         .defaultSize(width: 1600, height: 1000)
         .commands { TracesCommands() }
         #endif
+        #if os(macOS)
+        // Settings is a window of its own on the Mac (⌘,).
+        Settings { SettingsWindow() }
+            .windowResizability(.contentSize)
+        #endif
     }
 }
 

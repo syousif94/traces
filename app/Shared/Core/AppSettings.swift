@@ -22,7 +22,8 @@ final class AppSettings {
     private(set) var openAIModels: [OpenRouter.Model] = []
     private(set) var openAIError: String?
     var aiProxyModel: String { didSet { d.set(aiProxyModel, forKey: "aiProxyModel") } }
-    /// The provider new boards start on (the home screen's agent): the one last picked in any board.
+    /// The provider new boards start on (the home screen's agent): the one last picked in any board,
+    /// Traces AI until then.
     var provider: String { didSet { d.set(provider, forKey: "provider") } }
     /// The last few OpenRouter models used, newest first (the agent header's quick menu).
     private(set) var recentOpenRouterModels: [String]
@@ -59,9 +60,8 @@ final class AppSettings {
         openAIModel = d.string(forKey: "openAIModel") ?? ""
         openAIKey = Keychain.get("openai") ?? ""
         recentOpenRouterModels = d.stringArray(forKey: "recentOpenRouterModels") ?? []
-        // Before this was remembered: OpenRouter if that's the only key there is.
-        let ak = Keychain.get("anthropic") ?? "", ok = Keychain.get("openrouter") ?? ""
-        let first = d.string(forKey: "provider") ?? (ak.isEmpty && !ok.isEmpty ? "openrouter" : "anthropic")
+        // Until one is picked: Traces AI.
+        let first = d.string(forKey: "provider") ?? "aiproxy"
         provider = first
         agentAPIEnabled = d.object(forKey: "agentAPIEnabled") as? Bool ?? true
         autoUpdate = d.object(forKey: "autoUpdate") as? Bool ?? true

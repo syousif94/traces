@@ -1,6 +1,7 @@
 import SwiftUI
 import AuthenticationServices
 
+/// Settings: a sheet on iPhone and iPad, its own window on the Mac (`TracesApp`'s `Settings` scene).
 struct SettingsView: View {
     @Bindable var settings = AppSettings.shared
     @Bindable var proxy = AIProxy.shared
@@ -35,7 +36,7 @@ struct SettingsView: View {
                     .pickerStyle(.menu)
                 } footer: {
                     switch providerTab {
-                    case "aiproxy": Text("Traces AI is the easy way: sign in with your email, no API keys. Claude, GPT, Gemini and the rest on one bill, paid by card with a daily limit you set. The agent keeps working when you leave the app and a notification tells you when it is done. It can search the web.")
+                    case "aiproxy": EmptyView()   // its section says it
                     case "openrouter": Text("Your own OpenRouter key: any model that can call tools, billed to your OpenRouter account. It can search the web (about $0.007 a search, on the same bill).")
                     case "openai-api": Text("Your own OpenAI key: GPT models, straight from OpenAI, billed to your OpenAI account.")
                     default: Text("Your own Anthropic key: Claude models, straight from Anthropic, billed to your Claude Console account.")
@@ -140,16 +141,64 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Settings")
+            #if os(iOS)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            #endif
             .onAppear { if let doc { networkTools = doc.project.settings().networkTools } }
             .task(id: proxy.server) { await proxy.refreshStatus() }
             .sheet(isPresented: $showManage) { ManageAccountSheet() }
         }
         #if os(macOS)
-        .frame(minWidth: 480, minHeight: 560)
+        // The Settings window takes its content's smallest size and can be dragged taller.
+        .frame(width: 580).frame(minHeight: 700, maxHeight: 1200)
         #endif
     }
 }
+
+/// Shows Settings when `isPresented` turns on: a sheet on iPhone and iPad, the Settings window on the Mac
+/// (which follows the board in front by itself, so `doc` is only for the sheet).
+private struct SettingsPresenter: ViewModifier {
+    @Binding var isPresented: Bool
+    var doc: DocumentModel?
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.onChange(of: isPresented) { _, on in
+            if on { isPresented = false; openSettings() }
+        }
+        #else
+        content.sheet(isPresented: $isPresented) { SettingsView(doc: doc) }
+        #endif
+    }
+}
+
+extension View {
+    func settings(isPresented: Binding<Bool>, doc: DocumentModel?) -> some View {
+        modifier(SettingsPresenter(isPresented: isPresented, doc: doc))
+    }
+}
+
+#if os(macOS)
+/// The Mac's Settings window (⌘,): for the board the studio is showing, or the app's when none is open.
+struct SettingsWindow: View {
+    @State private var doc: DocumentModel?
+
+    var body: some View {
+        SettingsView(doc: doc)
+            .id(doc?.url)
+            .environment(\.palette, .home)
+            .tint(Theme.accent)
+            .onAppear { doc = AppRouter.shared.document }
+            // Each time the window comes forward: the board may have changed meanwhile.
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+                if doc !== AppRouter.shared.document { doc = AppRouter.shared.document }
+            }
+    }
+}
+#endif
 
 #if os(macOS)
 extension SettingsView {
@@ -222,19 +271,38 @@ extension SettingsView {
         }
     }
 
-    /// Sign in by email (browser sheet), then the account's spend and limit, Manage account and Sign out.
+    /// Traces AI: what it is and Sign in, or the account with today's spend against the limit, its model,
+    /// Manage account and Sign out.
     @ViewBuilder var aiProxySection: some View {
         Section {
-            if let a = proxy.account {
-                LabeledContent("Account", value: proxy.status?.email ?? a.email)
-                if let spend = proxy.spendLabel {
-                    LabeledContent("Today", value: spend)
+            HStack(spacing: 12) {
+                AIProxyMark()
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Traces AI").font(.title3.weight(.semibold))
+                        if proxy.isTest { AIProxyTestBadge() }
+                    }
+                    Text(proxy.account.map { proxy.status?.email ?? $0.email } ?? "Every model, no API keys")
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                if proxy.account != nil {
+                    Label("Signed in", systemImage: "checkmark.seal.fill").labelStyle(.iconOnly)
+                        .font(.title3).foregroundStyle(Theme.accent)
+                }
+            }
+            .padding(.vertical, 4)
+            if proxy.account != nil {
+                if let s = proxy.status {
+                    AIProxySpendMeter(spent: s.usage_today ?? 0, limit: s.limit)
                 } else if let e = proxy.statusError {
                     Text(e).font(.footnote).foregroundStyle(.secondary)
                 } else {
                     LabeledContent("Today") { ProgressView().controlSize(.small) }
                 }
-                if let note = proxy.billingNote { Text(note).font(.footnote).foregroundStyle(Theme.warning) }
+                if let note = proxy.billingNote {
+                    Label(note, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Theme.warning)
+                }
                 NavigationLink {
                     OpenRouterModelList(settings: settings, aiProxy: true)
                 } label: {
@@ -243,25 +311,37 @@ extension SettingsView {
                 if let p = settings.aiProxyInfo(settings.aiProxyModel)?.price {
                     LabeledContent("Price") { PriceTag(price: p) }
                 }
-                Button("Manage account", systemImage: "creditcard") { showManage = true }
-                Button("Sign out", role: .destructive) { proxy.signOut() }
-            } else {
-                Button(action: signIn) {
-                    HStack {
-                        Label("Sign in with email", systemImage: "envelope")
-                        if signingIn { Spacer(); ProgressView().controlSize(.small) }
-                    }
+                HStack {
+                    Button("Manage account", systemImage: "creditcard") { showManage = true }
+                        .buttonStyle(.borderedProminent).tint(Theme.accent)
+                    Spacer()
+                    Button("Sign out", role: .destructive) { proxy.signOut() }
+                        .buttonStyle(.borderless)
                 }
+                .padding(.vertical, 2)
+            } else {
+                VStack(alignment: .leading, spacing: 9) {
+                    AIProxyPerk(symbol: "square.stack.3d.up.fill", text: "Claude, GPT, Gemini and the rest, on one bill")
+                    AIProxyPerk(symbol: "creditcard.fill", text: "Pay for what you use, up to a daily limit you set")
+                    AIProxyPerk(symbol: "bell.badge.fill", text: "Keeps working when you leave, and tells you when it is done")
+                    AIProxyPerk(symbol: "globe", text: "Searches the web")
+                }
+                .padding(.vertical, 4)
+                Button(action: signIn) {
+                    HStack(spacing: 8) {
+                        if signingIn { ProgressView().controlSize(.small) } else { Image(systemName: "envelope.fill") }
+                        Text("Sign in with email").fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large).tint(Theme.accent)
                 .disabled(signingIn)
                 if let e = signInError { Text(e).font(.footnote).foregroundStyle(.red) }
             }
-        } header: {
-            HStack(spacing: 6) {
-                Text("Traces AI")
-                if proxy.isTest { AIProxyTestBadge() }
-            }
         } footer: {
-            Text("Any tool-calling model without your own key: sign in by email, add a card, and pay for what you use, billed daily. Set a daily limit in Manage account. The key is stored in the Keychain.")
+            Text(proxy.account == nil
+                 ? "Sign in by email and add a card; you're billed daily for what the agent uses. The key is stored in the Keychain."
+                 : "Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
         }
         .task { await settings.loadAIProxyModels() }
     }

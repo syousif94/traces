@@ -73,8 +73,12 @@ struct StartView: View {
             }
         } message: { Text(Self.deleteNote) }
         .alert("Couldn't open", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
-        .sheet(isPresented: $showSettings) { SettingsView(doc: nil) }
-        .onAppear { store.reload() }
+        .settings(isPresented: $showSettings, doc: nil)
+        .onAppear {
+            store.reload()
+            // Demo hook: Settings at launch (its own window on the Mac).
+            if CommandLine.arguments.contains("-settings") { showSettings = true }
+        }
         // Draw pictures for boards that have none or changed since (also outside the app).
         .task(id: store.items.map { "\($0.id)|\($0.modified.timeIntervalSince1970)" }) {
             await Thumbnails.refresh(store.items.map(\.url))

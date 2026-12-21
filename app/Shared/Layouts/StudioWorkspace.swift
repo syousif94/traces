@@ -161,7 +161,7 @@ struct StudioWorkspace: View {
         .statusBarHidden(true)
         #endif
         .workspaceChrome(doc)
-        .sheet(isPresented: $showSettings) { SettingsView(doc: doc) }
+        .settings(isPresented: $showSettings, doc: doc)
         // The parts picker is its own sheet, over the board and panels.
         .sheet(isPresented: $library) {
             PartsLibraryPanel(doc: doc, close: closeLibrary)
