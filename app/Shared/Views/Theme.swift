@@ -140,6 +140,42 @@ struct HeaderIcon: View {
     }
 }
 
+/// A panel's sections: one glass capsule across the panel, each tab the same width, the one in
+/// view tinted like the bar's view switcher. Same as Nurby's.
+struct GlassTabs<Tab: Hashable>: View {
+    @Environment(\.palette) private var palette
+    let tabs: [Tab]
+    @Binding var selection: Tab
+    let title: (Tab) -> String
+    @Namespace private var marker
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(tabs, id: \.self) { t in
+                let on = t == selection
+                Button { withAnimation(.snappy(duration: 0.25)) { selection = t } } label: {
+                    Text(title(t))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity).frame(height: 34)
+                        .foregroundStyle(on ? palette.accent : Color.secondary)
+                        .background {
+                            if on { Capsule().fill(palette.accent.opacity(0.16)).matchedGeometryEffect(id: "on", in: marker) }
+                        }
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .frame(maxWidth: .infinity)
+        .glassEffect(in: .capsule)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Section")
+    }
+}
+
 /// Each view of a project has its own look: Schematic is sepia paper with red ink, PCB is dark with
 /// green, 3D is dark with orange, Code is dark with teal. The studio sets the palette, the tint and
 /// the colour scheme from the view mode; views read accents from `@Environment(\.palette)`.

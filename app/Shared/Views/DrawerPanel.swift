@@ -24,11 +24,7 @@ struct DrawerPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 header
-                Picker("Section", selection: $tab) {
-                    ForEach(tabs, id: \.self) { Text($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                GlassTabs(tabs: tabs, selection: $tab) { $0.rawValue }
             }
             .padding([.horizontal, .top], 12)
 

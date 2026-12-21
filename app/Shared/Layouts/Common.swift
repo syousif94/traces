@@ -46,7 +46,7 @@ struct LiveView: View {
 
 /// The one bar of the studio, at the bottom: the view switcher, the view's tools, the PCB
 /// layers and design-rule status, in groups with dividers. It scrolls sideways when it doesn't fit,
-/// and reports the width it wants so the studio can move the panels button (`PanelsButton`) above it.
+/// and is never wider than its controls.
 /// Dragging it up or down resizes or hides the panels (the studio does that); `blocked` is set while
 /// it does, so the tool under the finger doesn't run on release. Each tool is an icon over its name
 /// (`BarLabel`, as in Nurby).
@@ -56,8 +56,8 @@ struct StudioBar: View {
     var short = false
     var blocked = false
     var ask: (String) -> Void
-    /// The width the bar's contents want, unscrolled.
-    var contentWidth: (CGFloat) -> Void = { _ in }
+    /// The width the bar's contents want, unscrolled: the bar is never wider.
+    @State private var contentWidth: CGFloat?
 
     private let barLayers: [PCBLayer] = [.topCopper, .bottomCopper, .silk, .ratsnest]
 
@@ -77,9 +77,10 @@ struct StudioBar: View {
                 drc
             }
             .padding(.horizontal, 6)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth($0) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .frame(maxWidth: contentWidth)
         .frame(height: 56)
         .clipShape(.capsule)
         .glassEffect(in: .capsule)
@@ -117,16 +118,14 @@ struct StudioBar: View {
         let fit = Tool(name: "Fit", symbol: "arrow.up.left.and.arrow.down.right") { doc.fitRequested += 1 }
         switch doc.viewMode {
         case .schematic:
-            return [pick(.select), Tool(name: "Ask", symbol: "sparkles", hint: "Ask about the schematic") { ask("") }, fit]
+            return [pick(.select), fit]
         case .pcb:
             return [pick(.select), pick(.route), pick(.via), pick(.measure),
                     Tool(name: "Autoroute", symbol: "point.3.filled.connected.trianglepath.dotted") { ask("Route every unrouted connection, then run DRC.") },
                     Tool(name: "Fix DRC", symbol: "checkmark.shield") { ask("Fix the DRC errors.") },
                     fit]
-        case .threeD:
-            return [Tool(name: "Ask", symbol: "sparkles", hint: "Ask about the board") { ask("") }]
-        case .code:
-            return [Tool(name: "Ask", symbol: "sparkles", hint: "Ask about the code") { ask("") }]
+        case .threeD, .code:
+            return []
         }
     }
 
