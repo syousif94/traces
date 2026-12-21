@@ -12,9 +12,8 @@ import SwiftUI
 /// window is taller than wide the panels sit along the bottom instead (drag their top edge to resize
 /// or put them away) and page sideways: Selected first, the drawer in the middle (where they open)
 /// and the agent last, so the board always stays in sight.
-/// On the Mac (window wider than tall, `split`) the drawer is on the left, from the top of the window
-/// down to the bar, and the agent on the right, the full height; the bar runs along the bottom from the
-/// left edge to the agent. Each panel hides on its own and its inner edge drags to set its width.
+/// On the Mac (window wider than tall, `split`) the drawer is on the left and the agent on the right, each
+/// from the top of the window down to the bar, which sits centred along the bottom under both. Each panel hides on its own and its inner edge drags to set its width.
 struct StudioWorkspace: View {
     @Bindable var doc: DocumentModel
     var onClose: () -> Void
@@ -285,8 +284,8 @@ struct StudioWorkspace: View {
                      action: reveal)
     }
 
-    /// The bar, centred in the part of the screen the panels leave open (on the Mac, from the left
-    /// edge to the agent: the drawer ends above it), above the dock. While the panels are away, the button that brings them back sits above the
+    /// The bar, centred in the part of the screen the panels leave open (on the Mac, in the middle
+    /// of the window: both panels end above it), above the dock. While the panels are away, the button that brings them back sits above the
     /// bar's right end.
     private var bar: some View {
         HStack(spacing: 0) {
@@ -315,8 +314,7 @@ struct StudioWorkspace: View {
             .allowsHitTesting(!keyboardUp)
             .animation(.easeOut(duration: 0.2), value: keyboardUp)
             .frame(maxWidth: .infinity)
-            if split { Color.clear.frame(width: agentCover).allowsHitTesting(false) }
-            else if !docked { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
+            if !docked && !split { Color.clear.frame(width: sideCover).allowsHitTesting(false) }
         }
         // The side insets are only a camera strip up top (the Duo, either way up): the bar runs along
         // the bottom under it, to the screen's edges. Beside the sidebar it also drops to the bottom edge (`barInset`).
@@ -424,8 +422,8 @@ struct StudioWorkspace: View {
         }
     }
 
-    /// The Mac: the drawer down the left side, from the top of the window to the bar, and the
-    /// agent down the right, the full height. Each one's inner edge drags to set its width (far
+    /// The Mac: the drawer down the left side and the agent down the right, each from the top of
+    /// the window to the bar. Each one's inner edge drags to set its width (far
     /// enough in, to put it away).
     private var splitPanels: some View {
         HStack(spacing: 0) {
@@ -438,7 +436,7 @@ struct StudioWorkspace: View {
             agentPanel
                 .frame(width: agentW)
                 .overlay(alignment: .leading) { widthHandle(drawer: false).offset(x: -margin - 4) }
-                .padding(margin)
+                .padding(EdgeInsets(top: margin, leading: margin, bottom: 14 + 56 + gap, trailing: margin))
                 .offset(x: showAgent ? 0 : agentW + margin * 2 + 16)
         }
         .ignoresSafeArea(.container, edges: [.horizontal, .top])
