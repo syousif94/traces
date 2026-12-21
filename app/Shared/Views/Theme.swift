@@ -55,8 +55,14 @@ enum Theme {
     static let radiusToolbar: CGFloat = 22
     static let radiusButton: CGFloat = 14
     static let radiusPanel: CGFloat = 24
-    /// The studio's floating glass panels (Nurby's squircle).
+    /// The studio's floating glass panels (as in Nurby); on the Mac, the corner radius of its windows (macOS 27).
+    #if os(macOS)
+    static let panelRadius: CGFloat = 16
+    static let composerRadius: CGFloat = 14
+    #else
     static let panelRadius: CGFloat = 40
+    static let composerRadius: CGFloat = 26
+    #endif
     static func selectedRow(_ scheme: ColorScheme) -> Color { scheme == .dark ? .white.opacity(0.09) : .black.opacity(0.055) }
 
     static let mono = Font.system(.body, design: .monospaced)

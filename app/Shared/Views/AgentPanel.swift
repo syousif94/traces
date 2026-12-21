@@ -553,7 +553,7 @@ Text("Traces AI").tag("aiproxy")
         }
         .padding(8)
         // Floats over the chat on its own glass.
-        .glassEffect(in: .rect(cornerRadius: 26))
+        .glassEffect(in: .rect(cornerRadius: Theme.composerRadius))
         .padding(.horizontal, 12).padding(.bottom, 12).padding(.top, 4)
         .padding(.trailing, cameraClearance)
         .alert("Speech", isPresented: Binding(get: { speech.error != nil }, set: { if !$0 { speech.error = nil } })) {} message: { Text(speech.error ?? "") }
