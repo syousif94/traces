@@ -1,15 +1,42 @@
 import Foundation
 
-/// What the manager needs of the app outside any one board: the library, the board on screen and a
-/// way to switch boards. `RootView` fills it in.
+/// What the manager needs of the app outside any one board: the library, the open boards and a
+/// way to open or switch to one. `RootView` fills it in.
 @MainActor
 final class AppRouter {
     static let shared = AppRouter()
     var store: ProjectStore?
-    /// The board the studio is showing.
+    /// Every open board: one on iOS; on the Mac one per board window.
+    private(set) var documents: [DocumentModel] = []
+    /// The board in front: on the Mac the one whose window was active last.
     weak var document: DocumentModel?
-    /// Open a board folder in the studio (security-scoped? new?). Nothing back: it couldn't be opened.
+    /// Open a board folder in the studio (security-scoped? new?), or bring it to the front when it
+    /// is open already. Nothing back: it couldn't be opened.
     var open: ((URL, Bool, Bool) -> DocumentModel?)?
+
+    func document(at url: URL) -> DocumentModel? {
+        let path = url.standardizedFileURL.path
+        return documents.first { $0.url.standardizedFileURL.path == path }
+    }
+
+    /// `doc` was opened; it is now the one in front.
+    func add(_ doc: DocumentModel) {
+        if !documents.contains(where: { $0 === doc }) { documents.append(doc) }
+        front(doc)
+    }
+
+    func front(_ doc: DocumentModel) {
+        document = doc
+        lastBoard = doc.name
+    }
+
+    /// `doc` was closed: the board opened before it, if any, is in front again.
+    func remove(_ doc: DocumentModel) {
+        documents.removeAll { $0 === doc }
+        guard document == nil || document === doc else { return }
+        document = documents.last
+        lastBoard = document?.name
+    }
 
     // MARK: AI Proxy background requests
 
@@ -24,7 +51,6 @@ final class AppRouter {
     private func show(board name: String) -> DocumentModel? {
         store?.reload()
         guard let item = store?.items.first(where: { $0.name == name }) else { return nil }
-        if let document, document.url.standardizedFileURL.path == item.url.standardizedFileURL.path { return document }
         let scoped = item.external && item.url.startAccessingSecurityScopedResource()
         return open?(item.url, scoped, false)
     }
@@ -49,8 +75,8 @@ final class AppRouter {
             guard manager.hasPendingStep else { return }
             if document == nil, let last = lastBoard { _ = show(board: last) }
             manager.resumeIfPending()
-        } else if let document {
-            document.agent.resumeIfPending()
+        } else if !documents.isEmpty {
+            for d in documents { d.agent.resumeIfPending() }
         } else if let last = lastBoard, let item = store?.items.first(where: { $0.name == last }), aiproxyPendingIn(projectPath: item.url.path) {
             // Its own chat picks the step up as it opens.
             _ = show(board: last)
@@ -81,7 +107,7 @@ final class AppRouter {
     func attached(reference: String) -> Bool {
         guard let r = aiproxyParseRef(reference: reference) else { return false }
         let managed = AppSettings.shared.managerEnabled
-        let session: AgentSession? = r.manager ? (managed ? .manager : nil) : (!managed && document?.name == r.board ? document?.agent : nil)
+        let session: AgentSession? = r.manager ? (managed ? .manager : nil) : (managed ? nil : documents.first { $0.name == r.board }?.agent)
         guard let session else { return false }
         if r.manager { resumePending() } else { session.resumeIfPending() }
         return session.running
@@ -107,9 +133,9 @@ final class AppManagerHost: ManagerHost, @unchecked Sendable {
         blocking("[]") {
             let router = AppRouter.shared
             router.store?.reload()
-            let open = router.document?.url.standardizedFileURL.path
+            let open = Set(router.documents.map { $0.url.standardizedFileURL.path })
             let list: [[String: Any]] = (router.store?.items ?? []).map {
-                ["name": $0.name, "path": $0.url.path, "modified": Int($0.modified.timeIntervalSince1970), "open": $0.url.standardizedFileURL.path == open]
+                ["name": $0.name, "path": $0.url.path, "modified": Int($0.modified.timeIntervalSince1970), "open": open.contains($0.url.standardizedFileURL.path)]
             }
             return (try? JSONSerialization.data(withJSONObject: list)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         }
@@ -122,7 +148,6 @@ final class AppManagerHost: ManagerHost, @unchecked Sendable {
             guard let item = router.store?.items.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
                 return "no board called \(name); list_boards names them"
             }
-            if router.document?.url.standardizedFileURL.path == item.url.standardizedFileURL.path { return nil }
             return await Self.show(item.url, scoped: item.external, new: false)
         }
     }
@@ -139,7 +164,7 @@ final class AppManagerHost: ManagerHost, @unchecked Sendable {
         }
     }
 
-    /// Switch the studio to the board at `url` and wait until its engine has compiled it (a few
+    /// Open the board at `url` (or bring its window forward) and wait until its engine has compiled it (a few
     /// seconds at most), so the tools that follow see the board.
     @MainActor private static func show(_ url: URL, scoped: Bool, new: Bool) async -> String? {
         let scoped = scoped && url.startAccessingSecurityScopedResource()

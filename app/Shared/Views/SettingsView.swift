@@ -120,16 +120,6 @@ struct SettingsView: View {
                     } header: { Text("This project") }
                 }
                 #if os(macOS)
-                Section {
-                    Toggle("Run local agent API", isOn: $settings.agentAPIEnabled)
-                        .onChange(of: settings.agentAPIEnabled) { _, on in if on { AgentAPI.shared.start() } else { AgentAPI.shared.stop() } }
-                    if settings.agentAPIEnabled {
-                        LabeledContent("Address", value: AgentAPI.shared.url ?? "starting…")
-                        Text(AgentAPI.example).font(Theme.mono(11)).textSelection(.enabled)
-                    }
-                } header: { Text("Agent API") } footer: {
-                    Text("A local HTTP server for other agents and scripts on this Mac: send a request to Traces' own agent (POST /v1/agent) or call its tools directly. The address and token are in ~/Library/Application Support/Traces/agent.json. Changes land on the agent branch for you to review.")
-                }
                 updateSection
                 #endif
                 Section {
@@ -239,7 +229,7 @@ extension SettingsView {
     @ViewBuilder var managerSection: some View {
         Section {
             Toggle("Manager", isOn: $settings.managerEnabled)
-                .onChange(of: settings.managerEnabled) { _, _ in AppRouter.shared.document?.resetAgent() }
+                .onChange(of: settings.managerEnabled) { _, _ in for d in AppRouter.shared.documents { d.resetAgent() } }
             if settings.managerEnabled {
                 Picker("Runs on", selection: $settings.managerProvider) {
                     Text("Traces AI").tag("aiproxy")

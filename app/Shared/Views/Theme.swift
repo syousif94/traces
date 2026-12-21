@@ -20,6 +20,13 @@ enum Theme {
     /// The home screen's accent: solder-mask green. In a project, use the mode's `Palette`.
     static let accent = Color(hex: 0x2FA866)
     static let accentText = accent
+    /// The studio's "All projects" button: back on iOS; on the Mac, where a board has a window of
+    /// its own, it shows the projects window.
+    #if os(macOS)
+    static let homeSymbol = "square.grid.2x2"
+    #else
+    static let homeSymbol = "chevron.left"
+    #endif
     static let onAccent = Color.white
     static let success = Color(hex: 0xA3BE8C)
     static let warning = Color(hex: 0xEBCB8B)

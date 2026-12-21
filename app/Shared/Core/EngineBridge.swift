@@ -193,6 +193,7 @@ struct Violation: Sendable, Identifiable, Hashable {
 }
 
 /// Keeps the engine's web view in the window hierarchy (so iOS never suspends its JS), invisibly.
+/// On the Mac every window has one; the web view sits in one of them and moves on when it closes.
 struct EngineHostView: View {
     var body: some View {
         EngineWebViewRepresentable().frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false).accessibilityHidden(true)
@@ -201,14 +202,24 @@ struct EngineHostView: View {
 
 #if os(macOS)
 struct EngineWebViewRepresentable: NSViewRepresentable {
+    @MainActor private static var containers: [NSView] = []
+
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
+        Self.containers.append(container)
         let wv = EngineBridge.shared.webView
-        wv.removeFromSuperview()
-        container.addSubview(wv)
+        if wv.superview == nil { container.addSubview(wv) }
         return container
     }
     func updateNSView(_ nsView: NSView, context: Context) {}
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
+        containers.removeAll { $0 === nsView }
+        let wv = EngineBridge.shared.webView
+        guard wv.superview === nsView else { return }
+        wv.removeFromSuperview()
+        containers.last?.addSubview(wv)
+    }
 }
 #else
 struct EngineWebViewRepresentable: UIViewRepresentable {

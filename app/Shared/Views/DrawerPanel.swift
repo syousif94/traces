@@ -80,7 +80,7 @@ struct DrawerPanel: View {
     private var header: some View {
         HStack(spacing: 8) {
             if let goHome {
-                Button(action: goHome) { HeaderIcon(symbol: "chevron.left") }
+                Button(action: goHome) { HeaderIcon(symbol: Theme.homeSymbol) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("All projects")
             }

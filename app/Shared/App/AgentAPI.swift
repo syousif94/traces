@@ -4,8 +4,9 @@ import Network
 import Observation
 import Security
 
-/// Local HTTP API for other programs on this Mac, such as a coding agent: hand the open project's
-/// built-in agent a request and wait for its answer, or call its tools directly.
+/// Local HTTP API for other programs on this Mac, such as a coding agent: hand an open project's
+/// built-in agent a request and wait for its answer, or call its tools directly. With several
+/// projects open, a request acts on the one in front unless it names another (`?project=`).
 ///
 /// Reachability: bound to 127.0.0.1 only. Every request needs `Authorization: Bearer <token>`; the
 /// URL and token are in `~/Library/Application Support/Traces/agent.json` (mode 0600, so only this
@@ -17,8 +18,6 @@ final class AgentAPI {
     static let shared = AgentAPI()
     static let defaultPort: UInt16 = 47617
 
-    /// The open project. Set by the studio when it appears.
-    @ObservationIgnored weak var document: DocumentModel?
     private(set) var url: String?
     private(set) var lastError: String?
 
@@ -30,7 +29,7 @@ final class AgentAPI {
             .appendingPathComponent("Traces/agent.json")
     }
 
-    /// A one-liner for the Settings footer and the site.
+    /// A one-liner to try it with.
     static let example = """
     F=~/Library/Application\\ Support/Traces/agent.json
     curl -s "$(plutil -extract url raw -o - "$F")/v1/help" -H "Authorization: Bearer $(plutil -extract token raw -o - "$F")"
@@ -38,12 +37,33 @@ final class AgentAPI {
 
     // MARK: Lifecycle
 
+    /// The ports to try, in order; 0 is any free one.
+    private static let ports: [UInt16] = [defaultPort, defaultPort + 1, defaultPort + 2, 0]
+
     func start() {
         guard listener == nil else { return }
-        for port in [Self.defaultPort, Self.defaultPort + 1, Self.defaultPort + 2, 0] {
-            if let l = try? makeListener(port: port) { listener = l; return }
+        start(at: 0)
+    }
+
+    /// Listen on `ports[index]`, or the next one that can be opened. A port that is taken is often
+    /// only reported once the listener has started (`failed`), which comes back here for the next.
+    private func start(at index: Int) {
+        for i in Self.ports.indices.dropFirst(index) {
+            if let l = try? makeListener(index: i) { listener = l; return }
         }
         lastError = "Couldn't open a local port for the agent API."
+    }
+
+    private func failed(_ l: NWListener?, index: Int, error: NWError) {
+        guard let l, listener === l else { return }
+        l.cancel()
+        listener = nil
+        if url == nil, index + 1 < Self.ports.count {
+            start(at: index + 1)
+        } else {
+            url = nil
+            lastError = "Agent API stopped: \(error.localizedDescription)"
+        }
     }
 
     func stop() {
@@ -53,7 +73,8 @@ final class AgentAPI {
         try? FileManager.default.removeItem(at: Self.credentialsFile)
     }
 
-    private func makeListener(port: UInt16) throws -> NWListener {
+    private func makeListener(index: Int) throws -> NWListener {
+        let port = Self.ports[index]
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port) ?? .any)
         params.allowLocalEndpointReuse = true
@@ -69,9 +90,7 @@ final class AgentAPI {
                     guard let p = l?.port?.rawValue else { return }
                     AgentAPI.shared.ready(port: p)
                 case .failed(let e):
-                    AgentAPI.shared.lastError = "Agent API stopped: \(e.localizedDescription)"
-                    AgentAPI.shared.listener = nil
-                    AgentAPI.shared.url = nil
+                    AgentAPI.shared.failed(l, index: index, error: e)
                 default: break
                 }
             }
@@ -124,23 +143,23 @@ final class AgentAPI {
         case ("GET", "/v1/help"), ("GET", "/"):
             return .json(Self.help)
         case ("GET", "/v1/status"):
-            return .json(status())
+            return .json(status(req))
         case ("GET", "/v1/tools"):
             let tools = (try? JSONSerialization.jsonObject(with: Data(toolsJson().utf8))) ?? []
             return .json(["tools": tools])
         case ("POST", let p) where p.hasPrefix("/v1/tools/"):
-            return await callTool(String(p.dropFirst("/v1/tools/".count)), body: req.body)
+            return await callTool(String(p.dropFirst("/v1/tools/".count)), req)
         case ("GET", "/v1/agent"):
-            guard let agent = session else { return Self.noProject }
-            return .json(turn(agent))
+            guard let agent = session(req) else { return noProject(req) }
+            return .json(turn(agent, req))
         case ("POST", "/v1/agent"):
             return await ask(req)
         case ("POST", "/v1/agent/cancel"):
-            guard let agent = session else { return Self.noProject }
+            guard let agent = session(req) else { return noProject(req) }
             agent.cancel()
             return .json(["cancelled": agent.running])
         case ("POST", "/v1/agent/new"):
-            guard let agent = session else { return Self.noProject }
+            guard let agent = session(req) else { return noProject(req) }
             guard !agent.running else { return .error(409, "The agent is busy; cancel it first.") }
             agent.newThread()
             return .json(["ok": true])
@@ -149,22 +168,39 @@ final class AgentAPI {
         }
     }
 
+    /// The project a request is about: the one it names (`?project=` or an `X-Traces-Project`
+    /// header; an open project's name or folder path), else the one in front.
+    private func document(_ req: HTTPRequest) -> DocumentModel? {
+        let router = AppRouter.shared
+        guard let wanted = req.project else { return router.document ?? router.documents.last }
+        return router.documents.first { $0.url.standardizedFileURL.path == URL(fileURLWithPath: wanted).standardizedFileURL.path }
+            ?? router.documents.first { $0.name.caseInsensitiveCompare(wanted) == .orderedSame }
+    }
+
     /// Who answers `/v1/agent`: the manager when it is on (with or without a board open), else the
-    /// open board's own agent.
-    private var session: AgentSession? { AppSettings.shared.managerEnabled ? .manager : document?.agent }
+    /// project's own agent.
+    private func session(_ req: HTTPRequest) -> AgentSession? {
+        AppSettings.shared.managerEnabled ? .manager : document(req)?.agent
+    }
 
-    private static let noProject = HTTPResponse.error(409, "No project is open in Traces. Open one first.")
+    private func noProject(_ req: HTTPRequest) -> HTTPResponse {
+        let open = AppRouter.shared.documents.map(\.name)
+        guard let wanted = req.project, !open.isEmpty else { return .error(409, "No project is open in Traces. Open one first.") }
+        return .error(404, "No open project called \(wanted). Open in Traces: \(open.joined(separator: ", ")).")
+    }
 
-    private func status() -> [String: Any] {
+    private func status(_ req: HTTPRequest) -> [String: Any] {
         let manager = AppSettings.shared.managerEnabled
-        guard let doc = document else {
-            var out: [String: Any] = ["project": NSNull(), "agent_running": manager && AgentSession.manager.running, "manager": manager]
+        let open = AppRouter.shared.documents.map(\.name)
+        guard let doc = document(req) else {
+            var out: [String: Any] = ["project": NSNull(), "open": open, "agent_running": manager && AgentSession.manager.running, "manager": manager]
             if manager { out["agent_model"] = AgentSession.manager.modelLabel }
             return out
         }
         return [
             "manager": manager,
             "project": doc.name,
+            "open": open,
             "path": doc.project.rootPath(),
             "branch": doc.branch,
             "agent_running": doc.agent.running,
@@ -178,7 +214,7 @@ final class AgentAPI {
     /// `POST /v1/agent {"message": "...", "wait": 600, "new_thread": false}`: runs a turn of the
     /// built-in agent, shown live in the app's agent panel, and returns its answer.
     private func ask(_ req: HTTPRequest) async -> HTTPResponse {
-        guard let agent = session else { return Self.noProject }
+        guard let agent = session(req) else { return noProject(req) }
         let body = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
         guard let message = (body["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else {
             return .error(400, "Send JSON like {\"message\": \"Add a status LED on GPIO2\"}.")
@@ -194,13 +230,13 @@ final class AgentAPI {
         }
         // The turn's last events reach the session in their own main-actor tasks; let them land.
         if !agent.running { try? await Task.sleep(for: .milliseconds(300)) }
-        var out = turn(agent)
+        var out = turn(agent, req)
         if agent.running { out["note"] = "Still working. Poll GET /v1/agent until running is false." }
         return .json(out, status: agent.running ? 202 : 200)
     }
 
     /// The latest turn: the request, its tool calls and text, and whether it's still going.
-    private func turn(_ agent: AgentSession) -> [String: Any] {
+    private func turn(_ agent: AgentSession, _ req: HTTPRequest) -> [String: Any] {
         let start = agent.items.lastIndex { $0.kind == .user }
         let items = start.map { Array(agent.items[$0...].dropFirst()) } ?? []
         let steps: [[String: Any]] = items.compactMap { i in
@@ -219,15 +255,16 @@ final class AgentAPI {
             "request": agent.lastRequest,
             "summary": agent.lastSummary,
             "steps": steps,
-            "pending_change": document?.pendingChange != nil,
+            "pending_change": document(req)?.pendingChange != nil,
         ]
         if let c = agent.total.cost { out["thread_cost_usd"] = c }
         return out
     }
 
     /// `POST /v1/tools/<name>` with the tool's arguments as the JSON body.
-    private func callTool(_ name: String, body: Data) async -> HTTPResponse {
-        guard let doc = document, let host = doc.host else { return Self.noProject }
+    private func callTool(_ name: String, _ req: HTTPRequest) async -> HTTPResponse {
+        let body = req.body
+        guard let doc = document(req), let host = doc.host else { return noProject(req) }
         guard !doc.agent.running else { return .error(409, "The built-in agent is working on this project; wait for it or cancel it.") }
         let project = doc.project
         let args = String(decoding: body, as: UTF8.self)
@@ -241,10 +278,11 @@ final class AgentAPI {
     }
 
     static let help: [String: Any] = [
-        "about": "Traces' local agent API. Requests act on the project open in Traces; writes go to an agent branch the person reviews in the app.",
+        "about": "Traces' local agent API. Requests act on a project open in Traces; writes go to an agent branch the person reviews in the app.",
+        "project": "Each project has its own window, so several can be open. A request acts on the one in front; add ?project=<name or folder path> (or an X-Traces-Project header) to any endpoint to pick another. GET /v1/status lists them under open.",
         "auth": "Authorization: Bearer <token> from ~/Library/Application Support/Traces/agent.json",
         "endpoints": [
-            "GET /v1/status": "the open project, branch, DRC counts, whether the agent is busy",
+            "GET /v1/status": "the project (name, path, branch, DRC counts, whether its agent is busy) and the names of all open ones",
             "POST /v1/agent": "{message, wait?: seconds (default 600, max 1800), new_thread?: bool}: run a turn and return its answer; 202 with running: true if it outlasts wait. With the manager on (status.manager) this is the manager: it works with or without a project open, opens or creates boards itself and may delegate (those steps carry delegated: true). With it off, the open project's own agent",
             "GET /v1/agent": "the latest turn: request, steps (text and tool calls), summary, running",
             "POST /v1/agent/cancel": "stop the running turn",
@@ -260,8 +298,15 @@ final class AgentAPI {
 struct HTTPRequest {
     var method: String
     var path: String
+    var query: [String: String] = [:]
     var headers: [String: String]
     var body: Data
+
+    /// The project the request names, if it names one.
+    var project: String? {
+        let p = query["project"] ?? headers["x-traces-project"]
+        return p?.isEmpty == false ? p : nil
+    }
 }
 
 struct HTTPResponse: Sendable {
@@ -316,8 +361,15 @@ private final class HTTPConnection: @unchecked Sendable {
         let bodyStart = end.upperBound
         guard buffer.count - bodyStart >= length else { return nil }
         let target = String(first[1])
-        let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
-        return HTTPRequest(method: String(first[0]), path: path, headers: headers,
+        let parts = target.split(separator: "?", maxSplits: 1)
+        let path = parts.first.map(String.init) ?? target
+        var query: [String: String] = [:]
+        for pair in (parts.count > 1 ? parts[1] : "").split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let value = kv.count > 1 ? kv[1].replacingOccurrences(of: "+", with: " ") : ""
+            query[String(kv[0])] = value.removingPercentEncoding ?? value
+        }
+        return HTTPRequest(method: String(first[0]), path: path, query: query, headers: headers,
                            body: Data(buffer[bodyStart..<bodyStart + length]))
     }
 

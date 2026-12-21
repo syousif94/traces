@@ -183,9 +183,6 @@ struct StudioWorkspace: View {
                 .presentationDragIndicator(.visible)
                 #endif
         }
-        #if os(macOS)
-        .onAppear { AgentAPI.shared.document = doc }
-        #endif
     }
 
     /// What the bar and panels cover: the views fit, centre and zoom the board in the rest. The views
@@ -234,9 +231,10 @@ struct StudioWorkspace: View {
 
     /// Back to all projects: its own glass button at the top left (side layout on iPad, or on the
     /// Mac while the sidebar is away; otherwise it sits in the drawer's header). As in Nurby.
+    /// On the Mac a board has its own window, so this shows the projects window beside it.
     private var backButton: some View {
         Button(action: onClose) {
-            Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
+            Image(systemName: Theme.homeSymbol).font(.system(size: 18, weight: .semibold))
                 .frame(width: 52, height: 52)
         }
         .tint(.primary)

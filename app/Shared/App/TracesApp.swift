@@ -6,16 +6,22 @@ struct TracesApp: App {
     #endif
 
     var body: some Scene {
-        WindowGroup {
-            RootView()
-                #if os(macOS)
-                .frame(minWidth: 1100, minHeight: 680)
-                #endif
-        }
         #if os(macOS)
+        // The projects window, then a window for each open board.
+        Window("Projects", id: SceneID.library) {
+            RootView().frame(minWidth: 1100, minHeight: 680)
+        }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1600, height: 1000)
         .commands { TracesCommands() }
+
+        WindowGroup(id: SceneID.board, for: URL.self) { $url in
+            BoardWindow(url: url).frame(minWidth: 1100, minHeight: 680)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1600, height: 1000)
+        #else
+        WindowGroup { RootView() }
         #endif
         #if os(macOS)
         // Settings is a window of its own on the Mac (⌘,).
@@ -24,6 +30,58 @@ struct TracesApp: App {
         #endif
     }
 }
+
+#if os(macOS)
+enum SceneID {
+    static let library = "library"
+    static let board = "board"
+}
+
+/// One board's window on the Mac. The board is opened by `RootView.openProject`, which keeps it in
+/// `AppRouter.documents` and opens this window for its folder; closing the window closes the board.
+struct BoardWindow: View {
+    let url: URL?
+    @State private var doc: DocumentModel?
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.appearsActive) private var active
+
+    var body: some View {
+        ZStack {
+            EngineHostView()
+            if let doc {
+                StudioWorkspace(doc: doc, onClose: { openWindow(id: SceneID.library) })
+            }
+        }
+        .navigationTitle(doc?.name ?? "Traces")
+        .onAppear(perform: load)
+        .onDisappear(perform: close)
+        .onChange(of: active) { _, on in
+            if on, let doc { AppRouter.shared.front(doc) }
+        }
+    }
+
+    private func load() {
+        guard doc == nil else { return }
+        let router = AppRouter.shared
+        // Not in the router: a window macOS brought back from the last run. Open its board again.
+        guard let url, let d = router.document(at: url) ?? (try? DocumentModel(url: url)) else {
+            dismissWindow()
+            return
+        }
+        router.add(d)
+        doc = d
+    }
+
+    private func close() {
+        guard let closing = doc else { return }
+        doc = nil
+        closing.close()
+        AppRouter.shared.remove(closing)
+        AppRouter.shared.store?.reload()
+    }
+}
+#endif
 
 struct RootView: View {
     @State private var store = ProjectStore()
@@ -34,6 +92,9 @@ struct RootView: View {
     /// before the document itself is closed (`finishClose`).
     @State private var presented = false
     @Environment(\.scenePhase) private var scenePhase
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     var body: some View {
         // On iOS the studio slides in over the start page like a navigation push (and back out),
@@ -62,8 +123,11 @@ struct RootView: View {
             Updater.shared.start()
             #endif
             // UI-test / demo hook: open a project folder given on the command line.
-            if let i = CommandLine.arguments.firstIndex(of: "-open"), i + 1 < CommandLine.arguments.count {
-                openProject(URL(fileURLWithPath: CommandLine.arguments[i + 1]), scoped: false)
+            // (On the Mac `-open` can be given more than once: each board gets its window.)
+            let args = CommandLine.arguments
+            let folders = args.indices.filter { args[$0] == "-open" && $0 + 1 < args.count }.map { args[$0 + 1] }
+            if !folders.isEmpty {
+                for f in folders { openProject(URL(fileURLWithPath: f), scoped: false) }
             } else if CommandLine.arguments.contains("-openFirst"), let first = store.items.first {
                 openProject(first.url, scoped: false)
             } else if CommandLine.arguments.contains("-newFromTemplate"), let t = store.demoTemplate {
@@ -82,27 +146,47 @@ struct RootView: View {
     }
 
     /// The same Nurby-style studio on Mac, iPad and iPhone; it adapts to the window's shape.
+    /// (On the Mac it is in the board's own window, `BoardWindow`; this one keeps the start page.)
     private func workspace(_ doc: DocumentModel) -> some View {
         StudioWorkspace(doc: doc, onClose: close)
     }
 
     @discardableResult
     private func openProject(_ url: URL, scoped: Bool, prompt: String? = nil, new: Bool = false) -> DocumentModel? {
+        let router = AppRouter.shared
+        // Open already: show it again (the Mac brings its window forward).
+        if let d = router.document(at: url) {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            router.front(d)
+            show(d)
+            if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
+            return d
+        }
         do {
             let d = try DocumentModel(url: url, securityScoped: scoped)
             // New boards start on the schematic.
             if new { d.viewMode = .schematic }
-            if let doc, doc !== d { doc.close() }
+            #if os(iOS)
+            if let doc { doc.close(); router.remove(doc) }
             doc = d
-            AppRouter.shared.document = d
-            AppRouter.shared.lastBoard = d.name
-            withAnimation(.push) { presented = true }
+            #endif
+            router.add(d)
+            show(d)
             if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
             return d
         } catch {
             self.error = error.localizedDescription
             return nil
         }
+    }
+
+    /// iOS: slide the studio in. Mac: the board's own window (the one it has, if it has one).
+    private func show(_ d: DocumentModel) {
+        #if os(macOS)
+        openWindow(id: SceneID.board, value: d.url.standardizedFileURL)
+        #else
+        withAnimation(.push) { presented = true }
+        #endif
     }
 
     private func close() {
@@ -116,8 +200,7 @@ struct RootView: View {
         guard doc === closing, !presented else { return }
         closing.close()
         doc = nil
-        AppRouter.shared.document = nil
-        AppRouter.shared.lastBoard = nil
+        AppRouter.shared.remove(closing)
         store.reload()
     }
 }
@@ -152,6 +235,8 @@ struct TracesCommands: Commands {
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { Task { await Updater.shared.checkFromMenu() } }
         }
+        // No "New Window": boards open from the projects window, each in its own.
+        CommandGroup(replacing: .newItem) {}
         CommandGroup(replacing: .undoRedo) {
             // Text fields keep their own undo; elsewhere ⌘Z undoes board edits.
             Button("Undo") {
