@@ -27,6 +27,8 @@ final class AppSettings {
     /// The last few OpenRouter models used, newest first (the agent header's quick menu).
     private(set) var recentOpenRouterModels: [String]
     var agentAPIEnabled: Bool { didSet { d.set(agentAPIEnabled, forKey: "agentAPIEnabled") } }
+    /// Mac: look for new releases and install them on quit (`Updater`).
+    var autoUpdate: Bool { didSet { d.set(autoUpdate, forKey: "autoUpdate") } }
     /// The manager: one chat across all boards, on its own (strongest) model, which delegates larger
     /// jobs to the other models. Off: each board has its own agent and chats.
     /// The manager is switched off for now: with this false it never runs and Settings doesn't show
@@ -62,6 +64,7 @@ final class AppSettings {
         let first = d.string(forKey: "provider") ?? (ak.isEmpty && !ok.isEmpty ? "openrouter" : "anthropic")
         provider = first
         agentAPIEnabled = d.object(forKey: "agentAPIEnabled") as? Bool ?? true
+        autoUpdate = d.object(forKey: "autoUpdate") as? Bool ?? true
         managerEnabled = Self.managerAvailable && (d.object(forKey: "managerEnabled") as? Bool ?? true)
         managerProvider = d.string(forKey: "managerProvider") ?? first
         managerAnthropicModel = d.string(forKey: "managerAnthropicModel") ?? "claude-fable-5-2"

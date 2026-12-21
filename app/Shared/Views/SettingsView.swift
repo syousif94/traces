@@ -129,6 +129,7 @@ struct SettingsView: View {
                 } header: { Text("Agent API") } footer: {
                     Text("A local HTTP server for other agents and scripts on this Mac: send a request to Traces' own agent (POST /v1/agent) or call its tools directly. The address and token are in ~/Library/Application Support/Traces/agent.json. Changes land on the agent branch for you to review.")
                 }
+                updateSection
                 #endif
                 Section {
                     LabeledContent("tscircuit engine", value: EngineBridge.shared.version)
@@ -149,6 +150,40 @@ struct SettingsView: View {
         #endif
     }
 }
+
+#if os(macOS)
+extension SettingsView {
+    @ViewBuilder var updateSection: some View {
+        let updater = Updater.shared
+        Section {
+            LabeledContent("Version", value: updater.label)
+            if case .unavailable(let why) = updater.state {
+                Text(why).foregroundStyle(.secondary)
+            } else {
+                Toggle("Update automatically", isOn: $settings.autoUpdate)
+                    .onChange(of: settings.autoUpdate) { _, on in if on { Task { await updater.check() } } }
+                HStack {
+                    switch updater.state {
+                    case .checking: Text("Checking…")
+                    case .downloading(let name): Text("Downloading \(name)…")
+                    case .ready(let name): Text("\(name) is ready and goes in when you quit.")
+                    case .failed(let why): Text(why).foregroundStyle(.red)
+                    default: Text(updater.lastChecked == nil ? "Not checked yet." : "Traces is up to date.")
+                    }
+                    Spacer()
+                    if case .ready = updater.state {
+                        Button("Restart to Update") { updater.restartToUpdate() }
+                    } else {
+                        Button("Check Now") { Task { await updater.check() } }.disabled(!updater.canCheck)
+                    }
+                }
+            }
+        } header: { Text("Updates") } footer: {
+            Text("Traces looks for new releases on traces.sammyy.dev, downloads them from GitHub and installs them as it quits. Only releases signed by its developer are installed.")
+        }
+    }
+}
+#endif
 
 extension SettingsView {
     /// The manager: on or off, and the model it runs on.

@@ -54,6 +54,7 @@ struct RootView: View {
             AppRouter.shared.open = { url, scoped, new in openProject(url, scoped: scoped, new: new) }
             #if os(macOS)
             if AppSettings.shared.agentAPIEnabled { AgentAPI.shared.start() }
+            Updater.shared.start()
             #endif
             // UI-test / demo hook: open a project folder given on the command line.
             if let i = CommandLine.arguments.firstIndex(of: "-open"), i + 1 < CommandLine.arguments.count {
@@ -143,6 +144,9 @@ private struct PushedAside: ViewModifier {
 struct TracesCommands: Commands {
     @FocusedValue(\.document) private var doc
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { Task { await Updater.shared.checkFromMenu() } }
+        }
         CommandGroup(replacing: .undoRedo) {
             // Text fields keep their own undo; elsewhere ⌘Z undoes board edits.
             Button("Undo") {
