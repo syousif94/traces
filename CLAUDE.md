@@ -2,6 +2,8 @@
 
 The app was called Traceworks: the bundle ID (`com.sammy.traceworks`), Keychain service, Rust crates, `TraceworksCore` and `.traceworks/` project settings keep that name on purpose. User-facing name, Xcode project, schemes (`Traces-iOS`, `Traces-Mac`) and product are Traces.
 
+After each change: build, commit, and release the Mac app (see `AGENTS.md`).
+
 See README.md for layout. Build order matters: `make engine` → `make core` → `make project` → build.
 - Rust API changes need `make core` (regenerates `app/Shared/Generated/traceworks_core.swift`); never edit the generated file.
 - UniFFI generates `EngineHostImpl`; the Swift engine host is `AppEngineHost`.
