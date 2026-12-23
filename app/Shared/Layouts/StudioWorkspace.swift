@@ -196,9 +196,6 @@ struct StudioWorkspace: View {
         .animation(.easeOut(duration: 0.2), value: keyboardUp)
         .statusBarHidden(true)
         #endif
-        #if os(macOS)
-        .background(TallTitleBar())
-        #endif
         .workspaceChrome(doc)
         .settings(isPresented: $showSettings, doc: doc)
         // The parts picker is its own sheet, over the board and panels.
@@ -264,7 +261,6 @@ struct StudioWorkspace: View {
 
     /// Back to all projects: its own glass button at the top left (side layout on iPad, or on the
     /// Mac while the sidebar is away; otherwise it sits in the drawer's header). As in Nurby.
-    /// On the Mac a board has its own window, so this shows the projects window beside it.
     private var backButton: some View {
         Button(action: onClose) {
             Image(systemName: Theme.homeSymbol).font(.system(size: 18, weight: .semibold))
@@ -819,16 +815,22 @@ struct DockPaging: ScrollTargetBehavior {
 }
 
 #if os(macOS)
-/// Put behind the studio: gives the board's window an empty unified toolbar. Nothing shows, but
+/// Put behind a window's content (`ProjectWindow`): gives it an empty unified toolbar. Nothing shows, but
 /// the taller bar puts the window's buttons further in from the corner, inside the drawer's
 /// rounded panel (as in Nurby).
-private struct TallTitleBar: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { Probe() }
+struct TallTitleBar: NSViewRepresentable {
+    /// Told the window it sits in.
+    var found: (NSWindow) -> Void = { _ in }
+
+    func makeNSView(context: Context) -> NSView { let p = Probe(); p.found = found; return p }
     func updateNSView(_ view: NSView, context: Context) {}
 
     final class Probe: NSView {
+        var found: (NSWindow) -> Void = { _ in }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if let window { found(window) }
             guard let window, window.toolbar == nil else { return }
             let toolbar = NSToolbar(identifier: "studio")
             toolbar.displayMode = .iconOnly

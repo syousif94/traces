@@ -9,7 +9,7 @@ import SwiftUI
 final class AppRouter {
     static let shared = AppRouter()
     var store: ProjectStore?
-    /// Every open board: one on iOS; on the Mac one per board window.
+    /// Every open board: one on iOS; on the Mac one per window showing one (and any `parked`).
     private(set) var documents: [DocumentModel] = []
     /// The board in front: on the Mac the one whose window was active last.
     weak var document: DocumentModel?
@@ -18,24 +18,54 @@ final class AppRouter {
     var open: ((URL, Bool, Bool) -> DocumentModel?)?
 
     #if os(macOS)
-    /// Opens windows from outside any view; every projects and board window hands over its own as it
-    /// appears, so it doesn't depend on a window that has since closed.
+    /// Opens windows from outside any view; every window hands over its own as it
+    /// appears or opens a board, so it doesn't depend on a window that has since closed.
     var openWindow: OpenWindowAction?
     private var launched = false
 
-    /// Once per run, from the first window up (a projects window, or a board window macOS brought
-    /// back): the library, the agent API, updates and the command line's boards.
-    func launch(openWindow: OpenWindowAction, store: ProjectStore?) {
+    /// The one library every window's start page shows.
+    var library: ProjectStore {
+        if let store { return store }
+        let s = ProjectStore()
+        store = s
+        return s
+    }
+
+    /// Windows on their start page, the one used last at the end, each with a way to show a board in it.
+    private var startPages: [(id: UUID, show: (DocumentModel) -> Void)] = []
+    /// Brings forward the window showing a board. (Asking SwiftUI for the window by its value misses
+    /// one that has only just taken the board, and makes a second.)
+    private var raise: [ObjectIdentifier: () -> Void] = [:]
+    /// Boards whose window went back to the start page in the middle of an agent turn: they stay
+    /// open, in no window, until the turn is done.
+    private var parked: Set<ObjectIdentifier> = []
+
+    func offer(_ id: UUID, show: @escaping (DocumentModel) -> Void) {
+        withdraw(id)
+        startPages.append((id, show))
+    }
+
+    func withdraw(_ id: UUID) { startPages.removeAll { $0.id == id } }
+
+    /// A window shows `doc` now; `raise` brings that window forward.
+    func shown(_ doc: DocumentModel, raise: @escaping () -> Void) { self.raise[ObjectIdentifier(doc)] = raise }
+
+    /// Whether a window shows the board at `url`.
+    func isShown(_ url: URL) -> Bool {
+        document(at: url).map { !parked.contains(ObjectIdentifier($0)) } ?? false
+    }
+
+    /// Once per run, from the first window up: the library, the agent API, updates and the command line's boards.
+    func launch(openWindow: OpenWindowAction) {
         self.openWindow = openWindow
         guard !launched else { return }
         launched = true
-        let store = self.store ?? store ?? ProjectStore()
-        self.store = store
+        let store = library
         open = { [unowned self] url, scoped, new in try? openBoard(url, scoped: scoped, new: new) }
         if AppSettings.shared.agentAPIEnabled { AgentAPI.shared.start() }
         Updater.shared.start()
         // UI-test / demo hook: open project folders given on the command line (`-open` can be given
-        // more than once: each board gets its window).
+        // more than once: the first takes the start page, the others get a window each).
         let args = CommandLine.arguments
         let folders = args.indices.filter { args[$0] == "-open" && $0 + 1 < args.count }.map { args[$0 + 1] }
         if !folders.isEmpty {
@@ -48,23 +78,48 @@ final class AppRouter {
         ready()
     }
 
-    /// Opens the board at `url` in its own window, or brings the window it has forward.
+    /// Opens the board at `url`, or brings the window that shows it forward. It goes in the window
+    /// that asked (`show`), else in one that is on its start page, else (or with `newWindow`) in a new one.
     @discardableResult
-    func openBoard(_ url: URL, scoped: Bool, prompt: String? = nil, new: Bool = false) throws -> DocumentModel {
+    func openBoard(_ url: URL, scoped: Bool, prompt: String? = nil, new: Bool = false, newWindow: Bool = false,
+                   in show: ((DocumentModel) -> Void)? = nil) throws -> DocumentModel {
+        let shown = isShown(url)
         let d: DocumentModel
         if let open = document(at: url) {
             if scoped { url.stopAccessingSecurityScopedResource() }
-            front(open)
             d = open
         } else {
             d = try DocumentModel(url: url, securityScoped: scoped)
             // New boards start on the schematic.
             if new { d.viewMode = .schematic }
-            add(d)
         }
-        openWindow?(id: SceneID.board, value: d.url.standardizedFileURL)
+        add(d)
+        if !shown, let show = show ?? (newWindow ? nil : startPages.last?.show) { show(d) }
+        else if shown, let raise = raise[ObjectIdentifier(d)] { raise() }
+        else { openWindow?(id: ProjectWindow.id, value: d.url.standardizedFileURL) }
         if let prompt, !prompt.isEmpty { d.agent.send(prompt) }
         return d
+    }
+
+    /// `doc`'s window went back to the start page: it closes, once its agent has finished any turn
+    /// it is in (opening it meanwhile shows it again, the turn still running).
+    func leave(_ doc: DocumentModel) {
+        raise[ObjectIdentifier(doc)] = nil
+        guard doc.agent.running else { close(doc); return }
+        let id = ObjectIdentifier(doc)
+        parked.insert(id)
+        Task {
+            while parked.contains(id), doc.agent.running { try? await Task.sleep(for: .seconds(1)) }
+            if parked.contains(id) { close(doc) }
+        }
+    }
+
+    func close(_ doc: DocumentModel) {
+        raise[ObjectIdentifier(doc)] = nil
+        parked.remove(ObjectIdentifier(doc))
+        doc.close()
+        remove(doc)
+        store?.reload()
     }
     #endif
 
@@ -76,6 +131,9 @@ final class AppRouter {
     /// `doc` was opened; it is now the one in front.
     func add(_ doc: DocumentModel) {
         if !documents.contains(where: { $0 === doc }) { documents.append(doc) }
+        #if os(macOS)
+        parked.remove(ObjectIdentifier(doc))
+        #endif
         front(doc)
     }
 

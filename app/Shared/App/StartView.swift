@@ -10,6 +10,8 @@ struct StartView: View {
     /// Open a project folder (security-scoped?), optionally sending the agent a first request;
     /// the last flag says it's a new board (it opens to the schematic).
     var open: (URL, Bool, String?, Bool) -> Void
+    /// Mac: open a project folder (security-scoped?) in a window of its own, keeping this start page.
+    var openInNewWindow: ((URL, Bool) -> Void)? = nil
     @State private var importing = false
     @State private var newName = ""
     @State private var naming: URL?
@@ -212,6 +214,9 @@ Text("Traces AI").tag("aiproxy")
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button("Open", systemImage: "arrow.up.forward.app") { open(p.url, p.external, nil, false) }
+                            if let openInNewWindow {
+                                Button("Open in New Window", systemImage: "macwindow.badge.plus") { openInNewWindow(p.url, p.external) }
+                            }
                             #if os(macOS)
                             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([p.url]) }
                             #endif
