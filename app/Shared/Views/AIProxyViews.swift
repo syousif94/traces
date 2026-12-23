@@ -11,22 +11,7 @@ struct AIProxyTestBadge: View {
     }
 }
 
-/// Traces AI's mark: a sparkle on the accent, in a rounded tile.
-/// (These three views are in Nurby's SettingsView too; keep the two in step.)
-struct AIProxyMark: View {
-    var size: CGFloat = 46
-
-    var body: some View {
-        Image(systemName: "sparkles")
-            .font(.system(size: size * 0.46, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(LinearGradient(colors: [Theme.accent, Color(hex: 0x1C7C8C)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: .rect(cornerRadius: size * 0.28, style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
-
+/// (These two views are in Nurby's SettingsView too; keep the two in step.)
 /// One thing Traces AI gives you, in the signed-out card.
 struct AIProxyPerk: View {
     let symbol: String

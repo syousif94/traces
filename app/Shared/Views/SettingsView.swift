@@ -7,104 +7,24 @@ struct SettingsView: View {
     @Bindable var proxy = AIProxy.shared
     var doc: DocumentModel?
     @State private var networkTools = true
-    /// Which provider's settings are showing; starts on the one new boards use.
-    @State private var providerTab: String
-    @State private var showManage = false
-    @State private var signingIn = false
-    @State private var signInError: String?
+    @State private var pickingModel: ProviderRef?
+    @State private var configuring: ProviderRef?
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.webAuthenticationSession) private var webAuth
 
-    /// Opens on the provider the chat in front runs on: the open board's (or the manager's), else
-    /// the one new boards use.
-    init(doc: DocumentModel?) {
-        self.doc = doc
-        let settings = AppSettings.shared
-        _providerTab = State(initialValue: doc?.agent.provider ?? (settings.managerEnabled ? settings.managerProvider : settings.provider))
-    }
+    init(doc: DocumentModel?) { self.doc = doc }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    ProviderCarousel(providers: Self.providers, browsing: $providerTab, active: activeProvider,
-                                     tint: (Theme.accent, Color(hex: 0x1C7C8C)), accent: Theme.accent, use: use)
+                    ProviderStack(providers: Self.providers, active: activeProvider, tint: (Theme.accent, Color(hex: 0x1C7C8C)),
+                                  model: modelName, prompt: prompt, use: use,
+                                  pickModel: { id in if hasKey(id) { pickingModel = ProviderRef(id: id) } else { configuring = ProviderRef(id: id) } },
+                                  settings: { id in configuring = ProviderRef(id: id) })
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
-                } footer: {
-                    switch providerTab {
-                    case "aiproxy": EmptyView()   // its section says it
-                    case "openrouter": Text("Your own OpenRouter key: any model that can call tools, billed to your OpenRouter account. It can search the web (about $0.007 a search, on the same bill).")
-                    case "openai-api": Text("Your own OpenAI key: GPT models, straight from OpenAI, billed to your OpenAI account.")
-                    default: Text("Your own Anthropic key: Claude models, straight from Anthropic, billed to your Claude Console account.")
-                    }
-                }
-                if providerTab == "aiproxy" {
-                    aiProxySection
-                } else if providerTab == "anthropic" {
-                    Section {
-                        SecureField("Anthropic API key", text: $settings.anthropicKey)
-                            .textContentType(.password)
-                        HStack {
-                            TextField("Model", text: $settings.anthropicModel)
-                            Menu {
-                                ForEach(Price.claudeModels, id: \.id) { m in
-                                    Button { settings.anthropicModel = m.id } label: {
-                                        Text(m.name)
-                                        if let p = Price.claude(m.id) { Text(p.label) }
-                                    }
-                                }
-                            } label: { Image(systemName: "list.bullet") }
-                            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
-                            .accessibilityLabel("Choose a Claude model")
-                        }
-                        if let p = Price.claude(settings.anthropicModel) {
-                            LabeledContent("Price") {
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    PriceTag(price: p)
-                                    Text("cache reads \(Price.money(p.cacheRead))").font(.caption2).foregroundStyle(.tertiary)
-                                }
-                            }
-                        }
-                        Picker("Effort", selection: $settings.effort) {
-                            ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
-                        }
-                    } header: { Text("Claude (Anthropic API)") } footer: {
-                        Text("The key is stored in the Keychain and sent only to api.anthropic.com. Requests opt in to server-side fallbacks, so a refused turn can be retried on a fallback model. Prices are dollars per million input / output tokens, at Anthropic's list rates.")
-                    }
-                } else if providerTab == "openai-api" {
-                    Section {
-                        SecureField("OpenAI API key", text: $settings.openAIKey)
-                            .textContentType(.password)
-                        HStack {
-                            TextField("Model", text: $settings.openAIModel)
-                            Menu {
-                                ForEach(settings.openAIModels) { m in Button(m.name) { settings.openAIModel = m.id } }
-                            } label: { Image(systemName: "list.bullet") }
-                            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
-                            .disabled(settings.openAIModels.isEmpty)
-                            .accessibilityLabel("Choose an OpenAI model")
-                        }
-                        if let e = settings.openAIError { Text(e).font(.footnote).foregroundStyle(.red) }
-                    } header: { Text("OpenAI") } footer: {
-                        Text("The key is stored in the Keychain and sent only to api.openai.com. Get one at [platform.openai.com](https://platform.openai.com/api-keys). OpenAI's list has no prices, so chats on these models show tokens, not dollars.")
-                    }
-                    .task(id: settings.openAIKey) { await settings.loadOpenAIModels() }
-                } else {
-                    Section {
-                        SecureField("OpenRouter API key", text: $settings.openRouterKey)
-                            .textContentType(.password)
-                        NavigationLink {
-                            OpenRouterModelList(settings: settings)
-                        } label: {
-                            LabeledContent("Model", value: settings.openRouterModel.isEmpty ? "Choose…" : settings.openRouterName(settings.openRouterModel))
-                        }
-                        if let p = settings.openRouterInfo(settings.openRouterModel)?.price {
-                            LabeledContent("Price") { PriceTag(price: p) }
-                        }
-                    } header: { Text("OpenRouter") } footer: {
-                        Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account. The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
-                    }
+                } header: { Text("Agent") } footer: {
+                    Text("The agent runs on the one marked In use. Each keeps its own model and key.")
                 }
                 if AppSettings.managerAvailable { managerSection }
                 if let doc {
@@ -133,7 +53,9 @@ struct SettingsView: View {
             #endif
             .onAppear { if let doc { networkTools = doc.project.settings().networkTools } }
             .task(id: proxy.server) { await proxy.refreshStatus() }
-            .sheet(isPresented: $showManage) { ManageAccountSheet() }
+            .task { await settings.loadAIProxyModels() }   // the model names on the cards
+            .sheet(item: $pickingModel) { ModelPickerSheet(provider: $0.id) }
+            .sheet(item: $configuring) { ProviderSettingsSheet(provider: $0.id) }
         }
         #if os(macOS)
         // The Settings window takes its content's smallest size and can be dragged taller.
@@ -203,10 +125,10 @@ extension SettingsView {
 extension SettingsView {
     /// The providers' cards, in list order.
     static let providers = [
-        ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model on one bill, no API keys", symbol: "sparkles", look: .house),
-        ProviderCardInfo(id: "openrouter", title: "OpenRouter", tagline: "Any tool-calling model, on your own key", symbol: "arrow.triangle.branch", look: .routes),
-        ProviderCardInfo(id: "anthropic", title: "Anthropic", tagline: "Claude, straight from Anthropic", symbol: "text.bubble.fill", look: .clay),
-        ProviderCardInfo(id: "openai-api", title: "OpenAI", tagline: "GPT models, straight from OpenAI", symbol: "circle.hexagongrid.fill", look: .bloom),
+        ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model on one bill, no API keys", look: .house),
+        ProviderCardInfo(id: "openrouter", title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
+        ProviderCardInfo(id: "anthropic", title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
+        ProviderCardInfo(id: "openai-api", title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),
     ]
 
     /// The provider the agent runs on: the open board's, else the one new boards start on.
@@ -214,6 +136,25 @@ extension SettingsView {
 
     func use(_ provider: String) {
         if let doc { doc.agent.setProvider(provider) } else { settings.provider = provider }
+    }
+
+    func hasKey(_ provider: String) -> Bool {
+        switch provider {
+        case "aiproxy": proxy.account != nil
+        case "openrouter": !settings.openRouterKey.isEmpty
+        case "openai-api": !settings.openAIKey.isEmpty
+        default: !settings.anthropicKey.isEmpty
+        }
+    }
+
+    func modelName(_ provider: String) -> String? {
+        guard hasKey(provider), !settings.model(provider: provider).isEmpty else { return nil }
+        return settings.label(provider: provider)
+    }
+
+    func prompt(_ provider: String) -> String {
+        if !hasKey(provider) { return provider == "aiproxy" ? "Sign in" : "Add a key" }
+        return "Choose a model"
     }
 
     /// The manager: on or off, and the model it runs on.
@@ -251,13 +192,147 @@ extension SettingsView {
                  : "Off: each board has its own agent and chats, on the model picked for it.")
         }
     }
+}
 
-    /// Traces AI: what it is and Sign in, or the account with today's spend against the limit, its model,
-    /// Manage account and Sign out.
+/// A provider by id, for the sheets Settings opens on one.
+struct ProviderRef: Identifiable { let id: String }
+
+/// One provider's models, searchable, with prices; a tap picks one and closes.
+struct ModelPickerSheet: View {
+    let provider: String
+    @Bindable var settings = AppSettings.shared
+    @State private var search = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch provider {
+                case "aiproxy": OpenRouterModelList(settings: settings, aiProxy: true)
+                case "openrouter": OpenRouterModelList(settings: settings)
+                default: list
+                }
+            }
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 560)
+        #endif
+    }
+
+    /// Anthropic's and OpenAI's models: short lists, Claude's with list prices.
+    private var list: some View {
+        let openAI = provider == "openai-api"
+        let all: [(id: String, name: String)] = openAI ? settings.openAIModels.map { ($0.id, $0.name) } : Price.claudeModels
+        let q = search.trimmingCharacters(in: .whitespaces)
+        let shown = q.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
+        let chosen = settings.model(provider: provider)
+        return List {
+            Section {
+                if openAI, let e = settings.openAIError { Text(e).foregroundStyle(.red).font(.footnote) }
+                else if all.isEmpty { HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) } }
+                ForEach(shown, id: \.id) { m in
+                    Button {
+                        if openAI { settings.openAIModel = m.id } else { settings.anthropicModel = m.id }
+                        dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(m.name).foregroundStyle(.primary)
+                                Text(m.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                if !openAI, let p = Price.claude(m.id) { PriceTag(price: p).padding(.top, 1) }
+                            }
+                            Spacer(minLength: 8)
+                            if chosen == m.id { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        }
+                        .padding(.vertical, 2)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } footer: {
+                Text(openAI ? "OpenAI's list has no prices, so chats on these models show tokens, not dollars. Another model id can be typed in this provider's settings."
+                            : "Prices are dollars per million input / output tokens, at Anthropic's list rates. Another model id can be typed in this provider's settings.")
+            }
+        }
+        .searchable(text: $search, prompt: "Search models")
+        .navigationTitle(openAI ? "OpenAI model" : "Anthropic model")
+        .task { if openAI { await settings.loadOpenAIModels() } }
+    }
+}
+
+/// One provider's settings: its API key (Keychain) and what else is its own, or for Traces AI the
+/// sign-in and account.
+struct ProviderSettingsSheet: View {
+    let provider: String
+    @Bindable var settings = AppSettings.shared
+    @Bindable var proxy = AIProxy.shared
+    @State private var showManage = false
+    @State private var signingIn = false
+    @State private var signInError: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.webAuthenticationSession) private var webAuth
+
+    private var title: String { SettingsView.providers.first { $0.id == provider }?.title ?? provider }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                switch provider {
+                case "aiproxy":
+                    aiProxySection
+                case "anthropic":
+                    Section {
+                        SecureField("Anthropic API key", text: $settings.anthropicKey)
+                            .textContentType(.password)
+                        TextField("Model", text: $settings.anthropicModel)
+                        Picker("Effort", selection: $settings.effort) {
+                            ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                        }
+                    } header: { Text("Claude (Anthropic API)") } footer: {
+                        Text("The key is stored in the Keychain and sent only to api.anthropic.com. Get one at [platform.claude.com](https://platform.claude.com/settings/keys). Requests opt in to server-side fallbacks, so a refused turn can be retried on a fallback model.")
+                    }
+                case "openai-api":
+                    Section {
+                        SecureField("OpenAI API key", text: $settings.openAIKey)
+                            .textContentType(.password)
+                        TextField("Model", text: $settings.openAIModel)
+                        if let e = settings.openAIError { Text(e).font(.footnote).foregroundStyle(.red) }
+                    } header: { Text("OpenAI") } footer: {
+                        Text("The key is stored in the Keychain and sent only to api.openai.com. Get one at [platform.openai.com](https://platform.openai.com/api-keys).")
+                    }
+                    .task(id: settings.openAIKey) { await settings.loadOpenAIModels() }
+                default:
+                    Section {
+                        SecureField("OpenRouter API key", text: $settings.openRouterKey)
+                            .textContentType(.password)
+                    } header: { Text("OpenRouter") } footer: {
+                        Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account, with web search (about $0.007 a search, on the same bill). The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task { if provider == "aiproxy" { await proxy.refreshStatus() } }
+            .sheet(isPresented: $showManage) { ManageAccountSheet() }
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 380)
+        #endif
+    }
+
+    /// Traces AI: what it is and Sign in, or the account with today's spend against the limit, Manage
+    /// account and Sign out.
     @ViewBuilder var aiProxySection: some View {
         Section {
             HStack(spacing: 12) {
-                AIProxyMark()
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("Traces AI").font(.title3.weight(.semibold))
@@ -283,14 +358,6 @@ extension SettingsView {
                 }
                 if let note = proxy.billingNote {
                     Label(note, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Theme.warning)
-                }
-                NavigationLink {
-                    OpenRouterModelList(settings: settings, aiProxy: true)
-                } label: {
-                    LabeledContent("Model", value: settings.aiProxyModel.isEmpty ? "Choose…" : settings.label(provider: "aiproxy"))
-                }
-                if let p = settings.aiProxyInfo(settings.aiProxyModel)?.price {
-                    LabeledContent("Price") { PriceTag(price: p) }
                 }
                 HStack {
                     Button("Manage account", systemImage: "creditcard") { showManage = true }
