@@ -27,13 +27,10 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Provider", selection: $providerTab) {
-                        Text("Traces AI").tag("aiproxy")
-                        Text("OpenRouter").tag("openrouter")
-                        Text("Anthropic").tag("anthropic")
-                        Text("OpenAI").tag("openai-api")
-                    }
-                    .pickerStyle(.menu)
+                    ProviderCarousel(providers: Self.providers, browsing: $providerTab, active: activeProvider,
+                                     tint: (Theme.accent, Color(hex: 0x1C7C8C)), accent: Theme.accent, use: use)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                 } footer: {
                     switch providerTab {
                     case "aiproxy": EmptyView()   // its section says it
@@ -193,30 +190,9 @@ struct SettingsWindow: View {
 #if os(macOS)
 extension SettingsView {
     @ViewBuilder var updateSection: some View {
-        let updater = Updater.shared
         Section {
-            LabeledContent("Version", value: updater.label)
-            if case .unavailable(let why) = updater.state {
-                Text(why).foregroundStyle(.secondary)
-            } else {
-                Toggle("Update automatically", isOn: $settings.autoUpdate)
-                    .onChange(of: settings.autoUpdate) { _, on in if on { Task { await updater.check() } } }
-                HStack {
-                    switch updater.state {
-                    case .checking: Text("Checking…")
-                    case .downloading(let name): Text("Downloading \(name)…")
-                    case .ready(let name): Text("\(name) is ready and goes in when you quit.")
-                    case .failed(let why): Text(why).foregroundStyle(.red)
-                    default: Text(updater.lastChecked == nil ? "Not checked yet." : "Traces is up to date.")
-                    }
-                    Spacer()
-                    if case .ready = updater.state {
-                        Button("Restart to Update") { updater.restartToUpdate() }
-                    } else {
-                        Button("Check Now") { Task { await updater.check() } }.disabled(!updater.canCheck)
-                    }
-                }
-            }
+            UpdateCard(app: "Traces", automatic: $settings.autoUpdate, accent: Theme.accent)
+                .onChange(of: settings.autoUpdate) { _, on in if on { Task { await Updater.shared.check() } } }
         } header: { Text("Updates") } footer: {
             Text("Traces looks for new releases on traces.sammyy.dev, downloads them from GitHub and installs them as it quits. Only releases signed by its developer are installed.")
         }
@@ -225,6 +201,21 @@ extension SettingsView {
 #endif
 
 extension SettingsView {
+    /// The providers' cards, in list order.
+    static let providers = [
+        ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model on one bill, no API keys", symbol: "sparkles", look: .house),
+        ProviderCardInfo(id: "openrouter", title: "OpenRouter", tagline: "Any tool-calling model, on your own key", symbol: "arrow.triangle.branch", look: .routes),
+        ProviderCardInfo(id: "anthropic", title: "Anthropic", tagline: "Claude, straight from Anthropic", symbol: "text.bubble.fill", look: .clay),
+        ProviderCardInfo(id: "openai-api", title: "OpenAI", tagline: "GPT models, straight from OpenAI", symbol: "circle.hexagongrid.fill", look: .bloom),
+    ]
+
+    /// The provider the agent runs on: the open board's, else the one new boards start on.
+    var activeProvider: String { doc?.agent.provider ?? settings.provider }
+
+    func use(_ provider: String) {
+        if let doc { doc.agent.setProvider(provider) } else { settings.provider = provider }
+    }
+
     /// The manager: on or off, and the model it runs on.
     @ViewBuilder var managerSection: some View {
         Section {
