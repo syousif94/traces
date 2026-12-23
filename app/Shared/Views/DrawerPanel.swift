@@ -38,10 +38,11 @@ struct DrawerPanel: View {
                     }
                 }
                 .padding(12)
+                // Room under the last part for the add button. Inside the content: as a content margin it
+                // is a height the list can't go under, and a short panel grew over the bar.
+                .padding(.bottom, tab == .parts && !doc.circuit.components.isEmpty ? 72 : 0)
             }
             .scrollBounceBehavior(.basedOnSize)
-            // Room under the last part for the add button.
-            .contentMargins(.bottom, tab == .parts && !doc.circuit.components.isEmpty ? 72 : 0, for: .scrollContent)
         }
         .overlay(alignment: .bottomTrailing) {
             if tab == .parts && !doc.circuit.components.isEmpty {

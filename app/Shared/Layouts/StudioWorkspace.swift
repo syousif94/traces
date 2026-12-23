@@ -391,7 +391,7 @@ struct StudioWorkspace: View {
     }
 
     private var agentPanel: some View {
-        AgentPanel(doc: doc, compact: narrow, onClose: split ? { hideAgent() } : nil, closeSymbol: "chevron.down",
+        AgentPanel(doc: doc, compact: narrow, tight: docked && dockHeight < 180, onClose: split ? { hideAgent() } : nil, closeSymbol: "chevron.down",
                    openSettings: { showSettings = true },
                    cameraClearance: max(cameraStrip - margin, 0))
             .clipShape(.rect(cornerRadius: Theme.panelRadius, style: .continuous))
@@ -487,7 +487,7 @@ struct StudioWorkspace: View {
                 HStack(spacing: gap) {
                     selectedCard.frame(width: dockPanelWidth, height: dockHeight).id(0)
                     editor.frame(width: dockPanelWidth, height: dockHeight).id(1)
-                    agentPanel.frame(width: dockPanelWidth, height: dockHeight).id(2)
+                    agentPanel.frame(width: dockPanelWidth, height: dockHeight, alignment: .bottom).id(2)   // never under the keyboard
                 }
                 .scrollTargetLayout()
                 .padding(.horizontal, margin)

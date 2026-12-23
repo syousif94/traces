@@ -19,18 +19,17 @@ struct SelectedPanel: View {
             header
             let parts = parts
             if parts.isEmpty {
-                Spacer(minLength: 0)
-                VStack(spacing: 8) {
-                    Label(doc.multiSelect ? "Tap parts on the board to add them." : "Tap a part on the board to select it.",
-                          systemImage: "hand.tap")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    if !doc.multiSelect {
-                        Text("Turn on Select multiple to pick several.").font(.caption).foregroundStyle(.tertiary)
+                // Scrolls when the panel is too short for it.
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 10) {
+                        Spacer(minLength: 0)
+                        hint
+                        Spacer(minLength: 0)
+                        boardSize
                     }
+                    ScrollView(.vertical) { VStack(spacing: 10) { hint; boardSize } }
+                        .scrollIndicators(.hidden)
                 }
-                .frame(maxWidth: .infinity).multilineTextAlignment(.center)
-                Spacer(minLength: 0)
-                if doc.engineReady, doc.compileMs != nil { BoardSizeCard(doc: doc) }
             } else if parts.count == 1, let c = parts.first {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -66,6 +65,22 @@ struct SelectedPanel: View {
             PartInfoSheet(doc: doc, name: ref.id).studioSheet(palette)
         }
         .animation(.snappy(duration: 0.25), value: doc.selected)
+    }
+
+    private var hint: some View {
+        VStack(spacing: 8) {
+            Label(doc.multiSelect ? "Tap parts on the board to add them." : "Tap a part on the board to select it.",
+                  systemImage: "hand.tap")
+                .font(.subheadline).foregroundStyle(.secondary)
+            if !doc.multiSelect {
+                Text("Turn on Select multiple to pick several.").font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity).multilineTextAlignment(.center)
+    }
+
+    @ViewBuilder private var boardSize: some View {
+        if doc.engineReady, doc.compileMs != nil { BoardSizeCard(doc: doc) }
     }
 
     private var header: some View {

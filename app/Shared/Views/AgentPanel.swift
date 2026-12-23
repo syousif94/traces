@@ -5,6 +5,8 @@ struct AgentPanel: View {
 
     @Bindable var doc: DocumentModel
     var compact = false
+    /// A short panel: the message box is one row (no model menu), so the panel still fits its height.
+    var tight = false
     var onClose: (() -> Void)?
     var closeSymbol = "xmark"
     var openSettings: (() -> Void)?
@@ -526,15 +528,19 @@ Text("Traces AI").tag("aiproxy")
     /// The message box, laid out like Nurby's composer: the text on top, the model menu and the
     /// mic / send / stop buttons under it.
     private var input: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // One layout that changes, so the field keeps its focus when the keyboard makes the panel short.
+        let layout = tight ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+        return layout {
             TextField(speech.listening ? "Listening…" : (doc.pendingChange != nil ? "Ask for a follow-up…" : "Ask or hold to talk…"), text: Binding(get: { session.draft }, set: { session.draft = $0 }), axis: .vertical)
-                .textFieldStyle(.plain).lineLimit(1...5)
-                .padding(.horizontal, 10).padding(.top, 6)
+                .textFieldStyle(.plain).lineLimit(1...(tight ? 2 : 5))
+                .padding(.horizontal, 10).padding(.top, tight ? 0 : 6)
                 .onSubmit { session.send() }
                 .disabled(session.running)
             HStack(spacing: 8) {
-                modelMenu
-                Spacer(minLength: 0)
+                if !tight {
+                    modelMenu
+                    Spacer(minLength: 0)
+                }
                 if pendingSend != nil {
                     Button("Cancel") { pendingSend?.cancel(); pendingSend = nil }.font(.callout).buttonStyle(.plain).foregroundStyle(palette.accent)
                 }
