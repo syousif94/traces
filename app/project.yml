@@ -26,6 +26,8 @@ targetTemplates:
         buildPhase: resources
       - path: Shared/Resources/engine.html
         buildPhase: resources
+      - path: Shared/Resources/symbols.json
+        buildPhase: resources
       - path: ../templates
         type: folder
         buildPhase: resources

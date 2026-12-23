@@ -74,10 +74,22 @@ struct CircuitModel: Sendable {
     struct Text: Sendable { var text: String; var at: CGPoint; var size: CGFloat; var rotation: Double; var layer: Layer; var anchor: String }
     struct RectShape: Sendable { var center: CGPoint; var size: CGSize; var rotation: Double; var layer: Layer; var componentId: String? }
     struct Ratline: Sendable { var a: CGPoint; var b: CGPoint }
-    struct SchPort: Sendable { var at: CGPoint; var label: String?; var side: String?; var componentId: String? }
-    struct SchLabel: Sendable { var text: String; var at: CGPoint; var side: String }
-    struct SchText: Sendable { var text: String; var at: CGPoint; var size: CGFloat; var anchor: String }
+    /// What a net is for: the schematic colours its wires and labels by it.
+    enum NetRole: Sendable, CaseIterable { case ground, signal, power }
+    /// `crossing`: this piece passes over another wire without joining it.
+    struct SchWire: Sendable { var a: CGPoint; var b: CGPoint; var role: NetRole; var crossing: Bool }
+    struct SchJunction: Sendable { var at: CGPoint; var role: NetRole }
+    /// `lead` is how far outside the part's box the pin's end (`at`) is.
+    struct SchPort: Sendable {
+        var at: CGPoint; var label: String?; var number: Int?; var side: String?; var lead: CGFloat; var connected: Bool; var componentId: String?
+    }
+    /// `rail`: drawn as a power bar or ground symbol, not a tag.
+    struct SchLabel: Sendable { var text: String; var at: CGPoint; var side: String; var role: NetRole; var rail: Bool }
+    /// `componentId` is set on a part's own name and part number, not on a wire's net name.
+    struct SchText: Sendable { var text: String; var at: CGPoint; var size: CGFloat; var anchor: String; var componentId: String? }
 
+    /// Differs for every decoded circuit, so renderers know when to rebuild what they cached.
+    private(set) var revision: UUID?
     var boardCenter = CGPoint.zero
     var boardSize = CGSize(width: 50, height: 40)
     var boardOutline: [CGPoint] = []
@@ -94,8 +106,8 @@ struct CircuitModel: Sendable {
     var ratsnest: [Ratline] = []
     var schComponents: [Component] { components.filter { $0.schCenter != nil } }
     var schPorts: [SchPort] = []
-    var schWires: [Segment] = []
-    var schJunctions: [CGPoint] = []
+    var schWires: [SchWire] = []
+    var schJunctions: [SchJunction] = []
     var schLabels: [SchLabel] = []
     var schTexts: [SchText] = []
     var portPositions: [String: CGPoint] = [:]
@@ -153,6 +165,7 @@ struct CircuitModel: Sendable {
     init() {}
 
     init(elements arr: [[String: Any]]) {
+        revision = UUID()
         elementCount = arr.count
         func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap { Double($0.replacingOccurrences(of: "mm", with: "")) } }
         func pt(_ v: Any?) -> CGPoint? {
@@ -183,6 +196,12 @@ struct CircuitModel: Sendable {
         var netByKey: [String: String] = [:]
         for n in byType["source_net"] ?? [] {
             if let k = str(n["subcircuit_connectivity_map_key"]), let name = str(n["name"]) { netByKey[k] = name }
+        }
+        var roleByKey: [String: NetRole] = [:], roleByNet: [String: NetRole] = [:]
+        for n in byType["source_net"] ?? [] {
+            let role: NetRole = (n["is_ground"] as? Bool) == true ? .ground : (n["is_power"] as? Bool) == true ? .power : .signal
+            if let k = str(n["subcircuit_connectivity_map_key"]) { roleByKey[k] = role }
+            if let id = str(n["source_net_id"]) { roleByNet[id] = role }
         }
         let ports = byType["source_port"] ?? []
         var portsByKey: [String: [String]] = [:]
@@ -311,21 +330,31 @@ struct CircuitModel: Sendable {
             return (id, n)
         }, uniquingKeysWith: { a, _ in a })
         for p in byType["schematic_port"] ?? [] {
-            schPorts.append(SchPort(at: pt(p["center"]) ?? .zero, label: str(p["display_pin_label"]), side: str(p["side_of_component"]),
+            schPorts.append(SchPort(at: pt(p["center"]) ?? .zero, label: str(p["display_pin_label"]), number: (p["pin_number"] as? NSNumber)?.intValue,
+                                    side: str(p["side_of_component"]), lead: CGFloat(num(p["distance_from_component_edge"]) ?? 0.4),
+                                    connected: (p["is_connected"] as? Bool) ?? true,
                                     componentId: str(p["schematic_component_id"]).flatMap { schCompIdToName[$0] }))
         }
         for t in byType["schematic_trace"] ?? [] {
+            let role = str(t["subcircuit_connectivity_map_key"]).flatMap { roleByKey[$0] } ?? .signal
             for e in (t["edges"] as? [[String: Any]]) ?? [] {
-                if let a = pt(e["from"]), let b = pt(e["to"]) { schWires.append(Segment(a: a, b: b, width: 0.02, layer: .top)) }
+                if let a = pt(e["from"]), let b = pt(e["to"]) { schWires.append(SchWire(a: a, b: b, role: role, crossing: (e["is_crossing"] as? Bool) ?? false)) }
             }
-            for j in (t["junctions"] as? [[String: Any]]) ?? [] { schJunctions.append(xy(j)) }
+            for j in (t["junctions"] as? [[String: Any]]) ?? [] { schJunctions.append(SchJunction(at: xy(j), role: role)) }
         }
         for l in byType["schematic_net_label"] ?? [] {
-            schLabels.append(SchLabel(text: str(l["text"]) ?? "", at: pt(l["anchor_position"]) ?? pt(l["center"]) ?? .zero, side: str(l["anchor_side"]) ?? "left"))
+            schLabels.append(SchLabel(text: str(l["text"]) ?? "", at: pt(l["anchor_position"]) ?? pt(l["center"]) ?? .zero, side: str(l["anchor_side"]) ?? "left",
+                                      role: str(l["source_net_id"]).flatMap { roleByNet[$0] } ?? .signal, rail: str(l["symbol_name"])?.hasPrefix("rail") ?? false))
         }
         for t in byType["schematic_text"] ?? [] {
             guard let s = str(t["text"]), !s.isEmpty else { continue }
-            schTexts.append(SchText(text: s, at: pt(t["position"]) ?? .zero, size: CGFloat(num(t["font_size"]) ?? 0.18), anchor: str(t["anchor"]) ?? "left"))
+            schTexts.append(SchText(text: s, at: pt(t["position"]) ?? .zero, size: CGFloat(num(t["font_size"]) ?? 0.18), anchor: str(t["anchor"]) ?? "left",
+                                   componentId: str(t["schematic_component_id"]).flatMap { schCompIdToName[$0] }))
+        }
+        // A pin with only a net label on it is reported as unconnected.
+        for i in schPorts.indices where !schPorts[i].connected {
+            let at = schPorts[i].at
+            schPorts[i].connected = schLabels.contains { abs($0.at.x - at.x) < 0.01 && abs($0.at.y - at.y) < 0.01 }
         }
 
         let known: Set<String> = ["pcb_board", "pcb_component", "pcb_smtpad", "pcb_plated_hole", "pcb_via", "pcb_hole", "pcb_trace", "pcb_silkscreen_path",

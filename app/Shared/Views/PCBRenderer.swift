@@ -62,79 +62,201 @@ struct PCBOverlay {
     var drcMarkers: [(CGPoint, Bool)] = []
 }
 
+/// Keeps the board's shapes between frames: `rest` for everything that isn't being dragged, `ghost`
+/// for the part that is. They are in board mm, so panning, zooming and dragging only change the
+/// transform they are drawn with.
+@MainActor
+final class PCBCache {
+    private var key: (UUID?, String?)?
+    private(set) var rest = PCBScene(), ghost: PCBScene?
+    private var gridKey: (CGFloat, CGSize)?
+    private var gridDots = Path()
+
+    func update(_ m: CircuitModel, dragging id: String?) {
+        if let key, key == (m.revision, id) { return }
+        rest = PCBScene(m) { id == nil || $0 != id }
+        ghost = id.map { id in PCBScene(m) { $0 == id } }
+        key = (m.revision, id)
+    }
+
+    /// Dots `pitch` points apart, one more than fills `size` each way: the caller shifts them by less than a pitch.
+    func grid(pitch: CGFloat, size: CGSize) -> Path {
+        if let gridKey, gridKey == (pitch, size) { return gridDots }
+        let p = CGMutablePath()
+        for i in 0...Int(size.width / pitch) + 1 {
+            for j in 0...Int(size.height / pitch) + 1 {
+                p.addRect(CGRect(x: CGFloat(i) * pitch - 0.75, y: CGFloat(j) * pitch - 0.75, width: 1.5, height: 1.5))
+            }
+        }
+        gridDots = Path(p)
+        gridKey = (pitch, size)
+        return gridDots
+    }
+}
+
+/// A board's shapes in mm with +y up, merged by how they are drawn. `include` picks by PCB component id.
+@MainActor
+struct PCBScene {
+    typealias Layer = CircuitModel.Layer
+    /// Lines of one width.
+    typealias Lines = [CGFloat: Path]
+    private(set) var copper: [Layer: Lines] = [:]
+    private(set) var bodies: [Layer: Path] = [:]
+    private(set) var pads: [Layer: Path] = [:]
+    private(set) var rings = Path(), drills = Path()
+    private(set) var silk: Lines = [:]
+    /// Silkscreen text by size: small sizes are left out when they can't be read.
+    private(set) var silkText: Lines = [:]
+
+    init() {}
+
+    init(_ m: CircuitModel, include: (String?) -> Bool) {
+        func circle(_ c: CGPoint, _ r: CGFloat) -> CGRect { CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2) }
+        func finish(_ p: [CGFloat: CGMutablePath]) -> Lines { p.mapValues { Path($0) } }
+        if include(nil) {
+            for layer in [Layer.bottom, .top] {
+                var byWidth: [CGFloat: CGMutablePath] = [:]
+                var end: CGPoint?, last: CGMutablePath?
+                for s in m.traces where s.layer == layer {
+                    let p = byWidth[s.width] ?? CGMutablePath()
+                    byWidth[s.width] = p
+                    // Carry on the same line where one piece starts at the end of the last, so corners join.
+                    if end != s.a || last !== p { p.move(to: s.a) }
+                    p.addLine(to: s.b)
+                    (end, last) = (s.b, p)
+                }
+                copper[layer] = finish(byWidth)
+            }
+            var texts: [CGFloat: CGMutablePath] = [:]
+            for tx in m.silkTexts where tx.layer == .top {
+                let glyphs = GlyphPaths.shared, a = PCBRenderer.anchor(tx.anchor)
+                let p = texts[tx.size] ?? CGMutablePath()
+                texts[tx.size] = p
+                let place = CGAffineTransform(translationX: tx.at.x, y: tx.at.y).rotated(by: tx.rotation * .pi / 180).scaledBy(x: tx.size, y: tx.size)
+                    .translatedBy(x: -glyphs.width(tx.text, weight: .semibold) * a.x, y: -GlyphPaths.cap * (1 - a.y))
+                p.addPath(glyphs.path(tx.text, weight: .semibold), transform: place)
+            }
+            silkText = finish(texts)
+        }
+        var chips: [Layer: CGMutablePath] = [:]
+        for c in m.components where c.ftype == "simple_chip" && include(c.pcbId) {
+            let w = max(c.size.width * 0.42, c.size.width - 1.4), h = max(c.size.height * 0.42, c.size.height - 1.4)
+            let r = min(0.3, w / 2, h / 2)
+            let p = chips[c.layer] ?? CGMutablePath()
+            chips[c.layer] = p
+            p.addPath(Path(roundedRect: CGRect(x: c.center.x - w / 2, y: c.center.y - h / 2, width: w, height: h), cornerRadius: r, style: .continuous).cgPath)
+        }
+        bodies = chips.mapValues { Path($0) }
+        let padInk: [Layer: CGMutablePath] = [.top: CGMutablePath(), .bottom: CGMutablePath()]
+        for pad in m.pads where include(pad.componentId) { Self.add(pad.shape, at: pad.center, to: padInk[pad.layer]!) }
+        pads = padInk.mapValues { Path($0) }
+        let ring = CGMutablePath(), drill = CGMutablePath()
+        for h in m.platedHoles where include(h.componentId) {
+            Self.add(h.outer, at: h.center, to: ring)
+            drill.addEllipse(in: circle(h.center, h.holeDiameter / 2))
+        }
+        (rings, drills) = (Path(ring), Path(drill))
+        var lines: [CGFloat: CGMutablePath] = [:]
+        for s in m.silkPaths where s.layer == .top && s.points.count > 1 && include(s.componentId) {
+            let p = lines[s.width] ?? CGMutablePath()
+            lines[s.width] = p
+            p.addLines(between: s.points)
+        }
+        silk = finish(lines)
+    }
+
+    private static func add(_ shape: CircuitModel.PadShape, at c: CGPoint, to p: CGMutablePath) {
+        func rounded(_ size: CGSize, _ rotation: Double, _ radius: CGFloat) {
+            let r = min(radius, size.width / 2, size.height / 2)
+            p.addRoundedRect(in: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height), cornerWidth: r, cornerHeight: r,
+                             transform: CGAffineTransform(translationX: c.x, y: c.y).rotated(by: rotation * .pi / 180))
+        }
+        switch shape {
+        case .circle(let r): p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+        case .rect(let size, let rotation, let radius): rounded(size, rotation, radius)
+        case .pill(let size, let rotation): rounded(size, rotation, min(size.width, size.height) / 2)
+        case .polygon(let pts):
+            guard pts.count > 2 else { return }
+            p.addLines(between: pts)
+            p.closeSubpath()
+        }
+    }
+}
+
+@MainActor
 enum PCBRenderer {
     static func draw(_ ctx: inout GraphicsContext, model m: CircuitModel, t: ViewTransform, layers: [PCBLayer: Bool], opacity: [PCBLayer: Double] = [:],
-                     overlay o: PCBOverlay, showGrid: Bool = true) {
+                     overlay o: PCBOverlay, showGrid: Bool = true, cache: PCBCache? = nil) {
         let vis = { (l: PCBLayer) in layers[l] ?? true }
         let op = { (l: PCBLayer) in opacity[l] ?? 1 }
         let ghostComp = o.ghost.flatMap { g in m.component(named: g.name).map { ($0, g.offset) } }
-        // Elements of the dragged component are drawn shifted (the ghost) using cached geometry.
-        func shift(_ p: CGPoint, _ comp: String?) -> CGPoint {
-            guard let (gc, off) = ghostComp, let comp, comp == gc.pcbId else { return p }
-            return CGPoint(x: p.x + off.x, y: p.y + off.y)
+        let cache = cache ?? PCBCache()
+        cache.update(m, dragging: ghostComp?.0.pcbId)
+
+        if showGrid { drawGrid(&ctx, t: t, cache: cache) }
+
+        // Board mm (+y up) to the screen.
+        var mm = ctx
+        let origin = t.toScreen(.zero)
+        mm.translateBy(x: origin.x, y: origin.y)
+        mm.scaleBy(x: t.scale, y: -t.scale)
+        /// A width in mm, at least `points` on screen.
+        func width(_ w: CGFloat, atLeast points: CGFloat) -> CGFloat { max(points / t.scale, w) }
+        // The board and, shifted, the part being dragged.
+        var scenes = [(mm, cache.rest)]
+        if let ghost = cache.ghost, let (_, off) = ghostComp {
+            var moved = mm
+            moved.translateBy(x: off.x, y: off.y)
+            scenes.append((moved, ghost))
         }
 
-        if showGrid { drawGrid(&ctx, t: t) }
-
         // Board
-        let bRect = CGRect(x: m.boardCenter.x - m.boardSize.width / 2, y: m.boardCenter.y + m.boardSize.height / 2, width: m.boardSize.width, height: m.boardSize.height)
+        let bRect = CGRect(x: m.boardCenter.x - m.boardSize.width / 2, y: m.boardCenter.y - m.boardSize.height / 2, width: m.boardSize.width, height: m.boardSize.height)
         let boardPath: Path
         if m.boardOutline.count > 2 {
             var p = Path()
-            p.addLines(m.boardOutline.map(t.toScreen))
+            p.addLines(m.boardOutline)
             p.closeSubpath()
             boardPath = p
         } else {
-            let tl = t.toScreen(CGPoint(x: bRect.minX, y: bRect.minY))
-            boardPath = Path(roundedRect: CGRect(x: tl.x, y: tl.y, width: t.len(bRect.width), height: t.len(bRect.height)), cornerRadius: t.len(1.2), style: .continuous)
+            boardPath = Path(roundedRect: bRect, cornerRadius: 1.2, style: .continuous)
         }
-        ctx.fill(boardPath, with: .color(Theme.board))
-        ctx.stroke(boardPath, with: .color(Theme.boardEdge.opacity(0.9)), lineWidth: max(1, t.len(0.15)))
+        mm.fill(boardPath, with: .color(Theme.board))
+        mm.stroke(boardPath, with: .color(Theme.boardEdge.opacity(0.9)), lineWidth: width(0.15, atLeast: 1))
 
         // Copper: bottom first, then top.
         for layer in [CircuitModel.Layer.bottom, .top] {
             let pl: PCBLayer = layer == .top ? .topCopper : .bottomCopper
             guard vis(pl) else { continue }
             let color = (layer == .top ? Theme.copperTop : Theme.copperBottom).opacity((layer == .bottom ? 0.85 : 1) * op(pl))
-            for s in m.traces where s.layer == layer {
-                var p = Path()
-                p.move(to: t.toScreen(s.a)); p.addLine(to: t.toScreen(s.b))
-                ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: max(1, t.len(s.width)), lineCap: .round, lineJoin: .round))
+            for (w, lines) in cache.rest.copper[layer] ?? [:] {
+                mm.stroke(lines, with: .color(color), style: StrokeStyle(lineWidth: width(w, atLeast: 1), lineCap: .round, lineJoin: .round))
             }
         }
         // Component bodies (chips) under pads.
-        for c in m.components where c.ftype == "simple_chip" {
-            var center = c.center
-            if let (gc, off) = ghostComp, gc.name == c.name { center = CGPoint(x: center.x + off.x, y: center.y + off.y) }
-            let w = max(c.size.width * 0.42, c.size.width - 1.4), h = max(c.size.height * 0.42, c.size.height - 1.4)
-            let r = screenRect(center: center, size: CGSize(width: w, height: h), t: t)
-            let body = Path(roundedRect: r, cornerRadius: t.len(0.3), style: .continuous)
-            ctx.fill(body, with: .color(Color(hex: 0x3B4252).opacity(c.layer == .bottom ? 0.4 : 0.95)))
-            ctx.stroke(body, with: .color(Color(hex: 0x4C566A)), lineWidth: 1)
+        for (c, scene) in scenes {
+            for (layer, body) in scene.bodies {
+                c.fill(body, with: .color(Color(hex: 0x3B4252).opacity(layer == .bottom ? 0.4 : 0.95)))
+                c.stroke(body, with: .color(Color(hex: 0x4C566A)), lineWidth: 1 / t.scale)
+            }
         }
         if vis(.pads) {
-            for layer in [CircuitModel.Layer.bottom, .top] {
-                let col = (layer == .top ? Theme.pad : Theme.copperBottom).opacity((layer == .bottom ? 0.7 : 1) * op(.pads))
-                for pad in m.pads where pad.layer == layer {
-                    let path = padPath(pad.shape, at: shift(pad.center, pad.componentId), t: t, shiftBy: shiftOffset(pad.componentId, ghostComp))
-                    ctx.fill(path, with: .color(col))
-                }
-            }
-            for h in m.platedHoles {
-                let c = shift(h.center, h.componentId)
-                ctx.fill(padPath(h.outer, at: c, t: t), with: .color(Theme.pad.opacity(op(.pads))))
-                let d = t.len(h.holeDiameter)
-                let sc = t.toScreen(c)
-                ctx.fill(Path(ellipseIn: CGRect(x: sc.x - d / 2, y: sc.y - d / 2, width: d, height: d)), with: .color(Theme.hole))
+            for (c, scene) in scenes {
+                if let p = scene.pads[.bottom] { c.fill(p, with: .color(Theme.copperBottom.opacity(0.7 * op(.pads)))) }
+                if let p = scene.pads[.top] { c.fill(p, with: .color(Theme.pad.opacity(op(.pads)))) }
+                c.fill(scene.rings, with: .color(Theme.pad.opacity(op(.pads))))
+                c.fill(scene.drills, with: .color(Theme.hole))
             }
         }
-        if vis(.vias) {
+        if vis(.vias), !m.vias.isEmpty {
+            var rings = Path(), drills = Path()
             for v in m.vias {
-                let sc = t.toScreen(v.center)
-                let d = max(3, t.len(v.outer)), hd = max(1.5, t.len(v.hole))
-                ctx.fill(Path(ellipseIn: CGRect(x: sc.x - d / 2, y: sc.y - d / 2, width: d, height: d)), with: .color(Theme.pad.opacity(op(.vias))))
-                ctx.fill(Path(ellipseIn: CGRect(x: sc.x - hd / 2, y: sc.y - hd / 2, width: hd, height: hd)), with: .color(Theme.hole))
+                let d = width(v.outer, atLeast: 3), hd = width(v.hole, atLeast: 1.5)
+                rings.addEllipse(in: CGRect(x: v.center.x - d / 2, y: v.center.y - d / 2, width: d, height: d))
+                drills.addEllipse(in: CGRect(x: v.center.x - hd / 2, y: v.center.y - hd / 2, width: hd, height: hd))
             }
+            mm.fill(rings, with: .color(Theme.pad.opacity(op(.vias))))
+            mm.fill(drills, with: .color(Theme.hole))
         }
         for h in m.holes {
             let sc = t.toScreen(h.center), d = t.len(h.diameter)
@@ -143,27 +265,12 @@ enum PCBRenderer {
             ctx.stroke(Path(ellipseIn: r.insetBy(dx: -1.5, dy: -1.5)), with: .color(Theme.pad), lineWidth: 1.5)
         }
         if vis(.silk) {
-            let silk = Theme.silk.opacity(0.85 * op(.silk))
-            for s in m.silkPaths where s.layer == .top && s.points.count > 1 {
-                let off = shiftOffset(s.componentId, ghostComp)
-                var p = Path()
-                p.addLines(s.points.map { t.toScreen(CGPoint(x: $0.x + off.x, y: $0.y + off.y)) })
-                ctx.stroke(p, with: .color(silk), style: StrokeStyle(lineWidth: max(0.75, t.len(s.width)), lineCap: .round, lineJoin: .round))
-            }
-            for tx in m.silkTexts where tx.layer == .top {
-                let size = t.len(tx.size)
-                guard size >= 4 else { continue }
-                var c2 = ctx
-                let sc = t.toScreen(tx.at)
-                c2.translateBy(x: sc.x, y: sc.y)
-                c2.rotate(by: .degrees(-tx.rotation))
-                c2.draw(Text(tx.text).font(.system(size: size, weight: .medium, design: .monospaced)).foregroundStyle(silk), at: .zero, anchor: anchor(tx.anchor))
-            }
-        }
-        if vis(.courtyard) {
-            for cy in m.courtyards where cy.layer == .top {
-                guard let comp = m.component(pcbId: cy.componentId ?? ""), comp.name == o.selection || o.highlight.contains(comp.name) else { continue }
-                _ = comp
+            let silk = GraphicsContext.Shading.color(Theme.silk.opacity(0.85 * op(.silk)))
+            for (c, scene) in scenes {
+                for (w, lines) in scene.silk {
+                    c.stroke(lines, with: silk, style: StrokeStyle(lineWidth: width(w, atLeast: 0.75), lineCap: .round, lineJoin: .round))
+                }
+                for (size, text) in scene.silkText where t.len(size) >= 4 { c.fill(text, with: silk) }
             }
         }
         // Ratsnest
@@ -207,11 +314,6 @@ enum PCBRenderer {
         }
     }
 
-    static func shiftOffset(_ comp: String?, _ ghost: (CircuitModel.Component, CGPoint)?) -> CGPoint {
-        guard let (gc, off) = ghost, let comp, comp == gc.pcbId else { return .zero }
-        return off
-    }
-
     static func anchor(_ a: String) -> UnitPoint {
         switch a {
         case "center_left", "left": .leading
@@ -230,53 +332,14 @@ enum PCBRenderer {
         return CGRect(x: c.x - w / 2, y: c.y - h / 2, width: w, height: h)
     }
 
-    static func padPath(_ shape: CircuitModel.PadShape, at c: CGPoint, t: ViewTransform, shiftBy: CGPoint = .zero) -> Path {
-        switch shape {
-        case .circle(let r):
-            let sc = t.toScreen(c), d = t.len(r * 2)
-            return Path(ellipseIn: CGRect(x: sc.x - d / 2, y: sc.y - d / 2, width: d, height: d))
-        case .rect(let size, let rot, let radius):
-            let r = screenRect(center: c, size: size, t: t)
-            var p = Path(roundedRect: r, cornerRadius: t.len(radius))
-            if rot != 0 {
-                let sc = t.toScreen(c)
-                p = p.applying(CGAffineTransform(translationX: -sc.x, y: -sc.y).concatenating(CGAffineTransform(rotationAngle: -rot * .pi / 180)).concatenating(CGAffineTransform(translationX: sc.x, y: sc.y)))
-            }
-            return p
-        case .pill(let size, let rot):
-            let r = screenRect(center: c, size: size, t: t)
-            var p = Path(roundedRect: r, cornerRadius: min(r.width, r.height) / 2)
-            if rot != 0 {
-                let sc = t.toScreen(c)
-                p = p.applying(CGAffineTransform(translationX: -sc.x, y: -sc.y).concatenating(CGAffineTransform(rotationAngle: -rot * .pi / 180)).concatenating(CGAffineTransform(translationX: sc.x, y: sc.y)))
-            }
-            return p
-        case .polygon(let pts):
-            var p = Path()
-            p.addLines(pts.map { t.toScreen(CGPoint(x: $0.x + shiftBy.x, y: $0.y + shiftBy.y)) })
-            p.closeSubpath()
-            return p
-        }
-    }
-
-    static func drawGrid(_ ctx: inout GraphicsContext, t: ViewTransform) {
-        let step = t.gridStep
-        let tl = t.toBoard(.zero), br = t.toBoard(CGPoint(x: t.size.width, y: t.size.height))
-        let x0 = (min(tl.x, br.x) / step).rounded(.down) * step, x1 = max(tl.x, br.x)
-        let y0 = (min(tl.y, br.y) / step).rounded(.down) * step, y1 = max(tl.y, br.y)
-        guard (x1 - x0) / step < 400, (y1 - y0) / step < 400 else { return }
-        var dots = Path()
-        var x = x0
-        while x <= x1 {
-            var y = y0
-            while y <= y1 {
-                let s = t.toScreen(CGPoint(x: x, y: y))
-                dots.addRect(CGRect(x: s.x - 0.75, y: s.y - 0.75, width: 1.5, height: 1.5))
-                y += step
-            }
-            x += step
-        }
-        ctx.fill(dots, with: .color(Palette.pcb.grid))
+    static func drawGrid(_ ctx: inout GraphicsContext, t: ViewTransform, cache: PCBCache) {
+        let pitch = t.gridStep * t.scale
+        guard pitch >= 4, t.size.width > 0 else { return }
+        let o = t.toScreen(.zero)
+        func phase(_ v: CGFloat) -> CGFloat { v - (v / pitch).rounded(.up) * pitch }
+        var c = ctx
+        c.translateBy(x: phase(o.x), y: phase(o.y))
+        c.fill(cache.grid(pitch: pitch, size: t.size), with: .color(Palette.pcb.grid))
     }
 }
 

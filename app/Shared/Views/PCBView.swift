@@ -13,6 +13,7 @@ struct PCBView: View {
     @State private var lastSize: CGSize = .zero
     /// Set once you pan or zoom; until then the board refits whenever the view or panels change.
     @State private var userMoved = false
+    @State private var cache = PCBCache()
     var compact = false
     /// Space covered by floating panels; the board fits in what is left.
     var fitInsets = EdgeInsets()
@@ -30,7 +31,7 @@ struct PCBView: View {
                     routeFrom: doc.routeFrom?.at,
                     drcMarkers: doc.violations.compactMap { v in doc.violationPosition(v).map { ($0, v.isError) } }
                 )
-                PCBRenderer.draw(&ctx, model: doc.circuit, t: tt, layers: doc.layerVisible, opacity: doc.layerOpacity, overlay: overlay)
+                PCBRenderer.draw(&ctx, model: doc.circuit, t: tt, layers: doc.layerVisible, opacity: doc.layerOpacity, overlay: overlay, cache: cache)
             }
             .contentShape(Rectangle())
             .gesture(dragGesture)

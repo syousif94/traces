@@ -46,12 +46,6 @@ enum Theme {
     static let courtyard = Color(hex: 0x88C0D0)
     static let hole = Color(hex: 0x1F252E)
 
-    // Schematic.
-    static let schBackground = dyn(0x2E3440, 0xF4F6F9)
-    static let schLine = dyn(0x88C0D0, 0x3B6E8F)
-    static let schBody = dyn(0xD8DEE9, 0x2E3440)
-    static let schLabel = dyn(0xEBCB8B, 0x8A6A1D)
-
     static let radiusToolbar: CGFloat = 22
     static let radiusButton: CGFloat = 14
     static let radiusPanel: CGFloat = 24
@@ -214,11 +208,17 @@ struct Palette: Equatable {
         switch mode { case .schematic: schematic; case .pcb: pcb; case .threeD: threeD; case .code: code }
     }
 
-    // Schematic ink on the sepia paper.
-    static let schLine = Color(hex: 0x6B4A2F)
+    // Schematic: parts in dark ink with pale bodies, wires coloured by what the net is for.
     static let schBody = Color(hex: 0x3B2A1C)
-    static let schLabel = Color(hex: 0xB23A2C)
+    static let schFill = Color(hex: 0xFFFAED)
     static let schMuted = Color(hex: 0x7D6650)
+    static func schWire(_ role: CircuitModel.NetRole) -> Color {
+        switch role {
+        case .signal: Color(hex: 0x17728C)
+        case .power: Color(hex: 0xC2371F)
+        case .ground: Color(hex: 0x6F7466)
+        }
+    }
 }
 
 extension EnvironmentValues {
