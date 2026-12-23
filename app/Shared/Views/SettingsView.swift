@@ -309,6 +309,16 @@ struct ProviderSettingsSheet: View {
                     Section {
                         SecureField("OpenRouter API key", text: $settings.openRouterKey)
                             .textContentType(.password)
+                        if !settings.openRouterKey.trimmingCharacters(in: .whitespaces).isEmpty {
+                            LabeledContent("Balance") {
+                                switch openRouterBalance {
+                                case .none: ProgressView().controlSize(.small)
+                                case .left(let dollars): Text(dollars, format: .currency(code: "USD")).monospacedDigit()
+                                case .noLimit: Text("No limit on this key")
+                                case .failed(let why): Text(why).foregroundStyle(.red)
+                                }
+                            }
+                        }
                     } header: { Text("OpenRouter") } footer: {
                         Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account, with web search (about $0.007 a search, on the same bill). The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
                     }
@@ -321,11 +331,33 @@ struct ProviderSettingsSheet: View {
             #endif
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { if provider == "aiproxy" { await proxy.refreshStatus() } }
+            .task(id: settings.openRouterKey) { if provider == "openrouter" { await loadOpenRouterBalance() } }
             .sheet(isPresented: $showManage) { ManageAccountSheet() }
         }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 380)
         #endif
+    }
+
+    /// What is left on the OpenRouter key: looked up when the sheet opens and again as the key changes.
+    private enum Balance { case left(Double), noLimit, failed(String) }
+    @State private var openRouterBalance: Balance?
+
+    private func loadOpenRouterBalance() async {
+        openRouterBalance = nil
+        let key = settings.openRouterKey.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty else { return }
+        // A key being typed: wait for it to settle.
+        try? await Task.sleep(for: .milliseconds(400))
+        if Task.isCancelled { return }
+        do {
+            let left = try await OpenRouter.balance(key: key)
+            if Task.isCancelled { return }
+            openRouterBalance = left.map { .left($0) } ?? .noLimit
+        } catch {
+            if Task.isCancelled { return }
+            openRouterBalance = .failed((error as? OpenRouter.APIError)?.message ?? "Couldn't reach OpenRouter")
+        }
     }
 
     /// Traces AI: what it is and Sign in, or the account with today's spend against the limit, Manage

@@ -59,6 +59,30 @@ enum OpenRouter {
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    /// What is left to spend on a key, in dollars: the account's credits less what it has used, or
+    /// (a key with a limit of its own, or one that can't read the account's credits) the key's limit
+    /// less its use. Nil for a key that works and has no limit to show. Throws when the key is refused.
+    static func balance(key: String) async throws -> Double? {
+        func get(_ path: String) async throws -> (Int, [String: Any]) {
+            var req = URLRequest(url: URL(string: "\(base)/\(path)")!)
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            return ((resp as? HTTPURLResponse)?.statusCode ?? 0, obj?["data"] as? [String: Any] ?? [:])
+        }
+        func number(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+        let (status, info) = try await get("key")
+        guard (200..<300).contains(status) else {
+            throw APIError(message: status == 401 ? "OpenRouter doesn't know this key." : "OpenRouter \(status)")
+        }
+        let ofKey = number(info["limit_remaining"])
+        let (ok, credits) = (try? await get("credits")) ?? (0, [:])
+        if (200..<300).contains(ok), let bought = number(credits["total_credits"]), let used = number(credits["total_usage"]) {
+            return min(bought - used, ofKey ?? .infinity)
+        }
+        return ofKey
+    }
+
     static let openAIBase = "https://api.openai.com/v1"
 
     /// OpenAI's chat models that can call tools, newest names first (its list has no names, prices or abilities).

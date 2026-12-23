@@ -355,16 +355,16 @@ pub(crate) fn run_loop(
                         }
                     };
                     let mut call = jobs::Call { title: &bg.title, reference: &reference, cancel, in_flight: bg.in_flight, on_job: &mut on_job, resume: resumed, unresolved: false };
-                    let r = openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking, Some(&mut call));
+                    let r = openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking, cancel, Some(&mut call));
                     unresolved = call.unresolved;
                     r
                 }
-                "openrouter" | "openai" | "openai-api" => openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking, None),
-                _ => anthropic_send(config, system, &tool_defs, &th.messages, &mut on_thinking),
+                "openrouter" | "openai" | "openai-api" => openrouter_send(config, system, &tool_defs, &th.messages, &mut on_thinking, cancel, None),
+                _ => anthropic_send(config, system, &tool_defs, &th.messages, &mut on_thinking, cancel),
             }
         };
-        // Stopped while the call was being read: `cancel` has told the server too.
-        if background && reply.is_err() && cancel.load(Ordering::SeqCst) {
+        // Stopped while the call was being read (a background request: `cancel` has told the server too).
+        if reply.is_err() && cancel.load(Ordering::SeqCst) {
             stopped = true;
             break;
         }
@@ -732,9 +732,60 @@ pub(crate) fn http() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout(Duration::from_secs(600)).user_agent("traceworks/0.1").build()
 }
 
+/// What the thread making a streamed request hands back to [`post_stream`].
+enum Wire {
+    Line(String),
+    Failed(CoreError),
+    End,
+}
+
 /// POST JSON and read the server-sent events back, handing each `data:` line's JSON to `on_event`.
 /// Retries on 429 / 5xx / 529 / transport errors until the stream starts; a stream that breaks partway is an error.
-fn post_stream(url: &str, headers: &[(&str, String)], body: &Value, on_event: &mut dyn FnMut(Value) -> Result<()>) -> Result<()> {
+///
+/// The request runs on a thread of its own, so `cancel` ends the call at once (a "stopped" error)
+/// even while the server is silent: a model that thinks without sending anything, or a slow start.
+fn post_stream(url: &str, headers: &[(&str, String)], body: &Value, cancel: &AtomicBool, on_event: &mut dyn FnMut(Value) -> Result<()>) -> Result<()> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Set when this call has returned: the thread then gives up at its next step.
+    let gone = Arc::new(AtomicBool::new(false));
+    {
+        let (url, body, gone) = (url.to_string(), body.clone(), gone.clone());
+        let headers: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        std::thread::spawn(move || {
+            let end = stream_lines(&url, &headers, &body, &gone, &tx).err().map(Wire::Failed).unwrap_or(Wire::End);
+            let _ = tx.send(end);
+        });
+    }
+    let out = loop {
+        if cancel.load(Ordering::SeqCst) {
+            break Err(CoreError::Model("stopped".into()));
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Wire::Line(line)) => {
+                let Some(data) = line.strip_prefix("data:") else { continue };
+                let data = data.trim();
+                if data == "[DONE]" {
+                    break Ok(());
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    if let Err(e) = on_event(v) {
+                        break Err(e);
+                    }
+                }
+            }
+            Ok(Wire::Failed(e)) => break Err(e),
+            Ok(Wire::End) | Err(RecvTimeoutError::Disconnected) => break Ok(()),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    };
+    gone.store(true, Ordering::SeqCst);
+    out
+}
+
+/// The request of [`post_stream`], on its own thread: each line of the reply goes to `tx`.
+fn stream_lines(url: &str, headers: &[(String, String)], body: &Value, gone: &AtomicBool, tx: &std::sync::mpsc::Sender<Wire>) -> Result<()> {
+    use std::io::BufRead;
     let mut delay = Duration::from_secs(2);
     for attempt in 0..4 {
         let mut req = http().post(url).set("content-type", "application/json").set("accept", "text/event-stream");
@@ -743,11 +794,14 @@ fn post_stream(url: &str, headers: &[(&str, String)], body: &Value, on_event: &m
         }
         match req.send_json(body.clone()) {
             Ok(r) => {
-                return match read_sse(r.into_reader(), on_event) {
-                    Ok(_) => Ok(()),
-                    Err(StreamEnd::Transport(e)) => Err(CoreError::Network(format!("the stream broke: {e}"))),
-                    Err(StreamEnd::Event(e)) => Err(e),
-                };
+                for line in std::io::BufReader::new(r.into_reader()).lines() {
+                    let line = line.map_err(|e| CoreError::Network(format!("the stream broke: {e}")))?;
+                    // Nobody is reading any more: dropping the reply closes the connection.
+                    if gone.load(Ordering::SeqCst) || tx.send(Wire::Line(line)).is_err() {
+                        break;
+                    }
+                }
+                return Ok(());
             }
             Err(ureq::Error::Status(code, r)) => {
                 let (err, retry) = http_error(code, r);
@@ -761,7 +815,13 @@ fn post_stream(url: &str, headers: &[(&str, String)], body: &Value, on_event: &m
                 }
             }
         }
-        std::thread::sleep(delay);
+        let until = std::time::Instant::now() + delay;
+        while std::time::Instant::now() < until {
+            if gone.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         delay *= 2;
     }
     unreachable!()
@@ -789,7 +849,7 @@ fn usage_event(provider: &str, model: &str, input: u64, output: u64, cache_read:
     ev
 }
 
-fn anthropic_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str)) -> Result<Reply> {
+fn anthropic_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<Reply> {
     if cfg.api_key.trim().is_empty() {
         return Err(CoreError::Model("add your Anthropic API key in Settings".into()));
     }
@@ -824,7 +884,7 @@ fn anthropic_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[
     let mut message = json!({});
     let mut usage = json!({});
     let mut thought = false;
-    post_stream(&format!("{base}/v1/messages"), &headers, &body, &mut |ev| {
+    post_stream(&format!("{base}/v1/messages"), &headers, &body, cancel, &mut |ev| {
         let i = ev["index"].as_u64().unwrap_or(0) as usize;
         match ev["type"].as_str().unwrap_or("") {
             "message_start" => {
@@ -1018,6 +1078,14 @@ impl ChatReply {
         let delta = &chunk["choices"][0]["delta"];
         if let Some(r) = delta["reasoning"].as_str().filter(|r| !r.is_empty()) {
             on_thinking(r);
+        } else {
+            // The same thinking in its detailed form, for a reply that has no plain `reasoning`:
+            // a summary (OpenAI models) or the text itself. Encrypted pieces have neither.
+            for d in delta["reasoning_details"].as_array().into_iter().flatten() {
+                if let Some(r) = d["summary"].as_str().or(d["text"].as_str()).filter(|r| !r.is_empty()) {
+                    on_thinking(r);
+                }
+            }
         }
         if let Some(c) = delta["content"].as_str() {
             self.text.push_str(c);
@@ -1041,8 +1109,13 @@ impl ChatReply {
     }
 }
 
+/// An OpenAI model on OpenRouter ("openai/gpt-6-astra", or an alias such as "~openai/gpt-astra-latest").
+fn openai_model(model: &str) -> bool {
+    model.trim_start_matches('~').starts_with("openai/")
+}
+
 /// `call`: send it as an AI Proxy background request (or pick one up), see [`jobs`](crate::jobs).
-fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str), call: Option<&mut jobs::Call>) -> Result<Reply> {
+fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str), cancel: &AtomicBool, call: Option<&mut jobs::Call>) -> Result<Reply> {
     let base = api_base(cfg);
     // OpenAI's own API: it refuses OpenRouter's extra fields and has no web search tool to offer.
     let plain = cfg.provider == "openai-api";
@@ -1074,11 +1147,15 @@ fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &
         body["max_tokens"] = json!(16000);
         // Makes OpenRouter report what the call cost (in the last chunk).
         body["usage"] = json!({"include": true});
+        if openai_model(&cfg.model) {
+            // OpenAI's models keep their reasoning to themselves and send a summary of it only when asked.
+            body["reasoning"] = json!({"summary": "auto"});
+        }
     }
     let headers = vec![("authorization", format!("Bearer {}", cfg.api_key.trim())), ("x-title", "Traces".to_string())];
     let mut reply = ChatReply::new(&cfg.model);
     match call {
-        None => post_stream(&url, &headers, &body, &mut |chunk| reply.push(chunk, on_thinking))?,
+        None => post_stream(&url, &headers, &body, cancel, &mut |chunk| reply.push(chunk, on_thinking))?,
         Some(call) => {
             // A reply read again from its start (the connection dropped) is rebuilt from nothing; the
             // thinking already shown isn't shown twice (the replay is the same bytes).
@@ -1214,13 +1291,58 @@ mod tests {
         ));
         let mut thought = String::new();
         let (content, stop, usage) =
-            anthropic_send(&config("anthropic", base, "claude-opus-5-5"), "sys", &[], &[], &mut |p| thought.push_str(p)).unwrap();
+            anthropic_send(&config("anthropic", base, "claude-opus-5-5"), "sys", &[], &[], &mut |p| thought.push_str(p), &AtomicBool::new(false)).unwrap();
         assert_eq!(thought, "Check the board.");
         assert_eq!(stop, "tool_use");
         assert_eq!(content[0], json!({"type": "thinking", "thinking": "Check the board.", "signature": "sig"}));
         assert_eq!(content[1]["text"], "Compiling.");
         assert_eq!(content[2]["input"], json!({"full": true}));
         assert_eq!((usage["input"].as_u64(), usage["output"].as_u64()), (Some(10), Some(42)));
+    }
+
+    #[test]
+    fn openai_models_are_asked_for_reasoning_summaries() {
+        const SUMMARY: &str = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.summary\",\"summary\":\"Sizing \"}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"the resistor.\",\"reasoning_details\":[{\"type\":\"reasoning.summary\",\"summary\":\"the resistor.\"}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"abc\"}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"150 ohms.\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (base, seen) = serve_once("200 OK", "text/event-stream", SUMMARY);
+        let mut thought = String::new();
+        openrouter_send(&config("openrouter", format!("{base}/api/v1"), "~openai/gpt-astra-latest"), "sys", &[], &[], &mut |p| thought.push_str(p), &AtomicBool::new(false), None).unwrap();
+        assert!(seen.recv().unwrap().contains("\"reasoning\":{\"summary\":\"auto\"}"));
+        // A piece that comes both ways is shown once; an encrypted piece is nothing to show.
+        assert_eq!(thought, "Sizing the resistor.");
+
+        let (base, seen) = serve_once("200 OK", "text/event-stream", SUMMARY);
+        openrouter_send(&config("openrouter", format!("{base}/api/v1"), "anthropic/claude-x"), "sys", &[], &[], &mut |_| {}, &AtomicBool::new(false), None).unwrap();
+        assert!(!seen.recv().unwrap().contains("\"reasoning\""));
+    }
+
+    #[test]
+    fn stop_ends_a_silent_stream() {
+        use std::io::{Read, Write};
+        // A server that starts a stream and then says nothing, like a model thinking to itself.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = sock.read(&mut [0u8; 8192]);
+            sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n: waiting\n\n").unwrap();
+            std::thread::sleep(Duration::from_secs(20));
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let out = openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}, &cancel, None);
+        assert!(matches!(out, Err(CoreError::Model(m)) if m == "stopped"));
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
     }
 
     #[test]
@@ -1236,7 +1358,7 @@ mod tests {
         ));
         let mut thought = String::new();
         let (content, stop, usage) =
-            openrouter_send(&config("openrouter", base, "x/y"), "sys", &[], &[], &mut |p| thought.push_str(p), None).unwrap();
+            openrouter_send(&config("openrouter", base, "x/y"), "sys", &[], &[], &mut |p| thought.push_str(p), &AtomicBool::new(false), None).unwrap();
         assert_eq!(thought, "Hmm.");
         assert_eq!(stop, "tool_use");
         assert_eq!(content[0]["text"], "On it.");
@@ -1252,7 +1374,7 @@ mod tests {
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,\"cost\":0.02,\"server_tool_use_details\":{\"web_search_requests\":2}}}\n\n",
             "data: [DONE]\n\n",
         ));
-        let (_, _, usage) = openrouter_send(&config("openrouter", base, "x/y"), "sys", &[], &[], &mut |_| {}, None).unwrap();
+        let (_, _, usage) = openrouter_send(&config("openrouter", base, "x/y"), "sys", &[], &[], &mut |_| {}, &AtomicBool::new(false), None).unwrap();
         assert_eq!((usage["searches"].as_u64(), usage["search_cost"].as_f64(), usage["cost"].as_f64()), (Some(2), Some(0.014), Some(0.02)));
         assert_eq!(usage["sources"], json!([{"title": "A", "url": "https://a.example/x"}]));
     }
@@ -1262,14 +1384,14 @@ mod tests {
     fn openai_request_is_plain() {
         const REPLY: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n";
         let (base, seen) = serve_once("200 OK", "text/event-stream", REPLY);
-        let (_, _, usage) = openrouter_send(&config("openai-api", format!("{base}/v1"), "gpt-x"), "sys", &[], &[], &mut |_| {}, None).unwrap();
+        let (_, _, usage) = openrouter_send(&config("openai-api", format!("{base}/v1"), "gpt-x"), "sys", &[], &[], &mut |_| {}, &AtomicBool::new(false), None).unwrap();
         let req = seen.recv().unwrap();
         assert!(req.contains("\"stream_options\"") && req.contains("\"max_completion_tokens\""), "{req}");
         assert!(!req.contains("web_search") && !req.contains("\"usage\""), "{req}");
         assert_eq!((usage["provider"].as_str(), usage["cost"].as_f64()), (Some("openai"), None));
 
         let (base, seen) = serve_once("200 OK", "text/event-stream", REPLY);
-        openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}, None).unwrap();
+        openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}, &AtomicBool::new(false), None).unwrap();
         assert!(seen.recv().unwrap().contains("openrouter:web_search"));
     }
 
@@ -1284,7 +1406,7 @@ mod tests {
         ));
         let mut cfg = config("openrouter", format!("{host}/api/v1/"), "aiproxy/echo");
         cfg.api_key = "sk-aip-test".into();
-        let (content, stop, usage) = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}, None).unwrap();
+        let (content, stop, usage) = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}, &AtomicBool::new(false), None).unwrap();
         let req = req.recv().unwrap();
         assert!(req.starts_with("POST /api/v1/chat/completions HTTP/1.1"), "{req}");
         assert!(req.to_ascii_lowercase().contains("authorization: bearer sk-aip-test"));
@@ -1292,7 +1414,7 @@ mod tests {
         assert_eq!((usage["model"].as_str(), usage["cost"].as_f64()), (Some("aiproxy/echo"), Some(0.001)));
         // No key: the message says where to get one.
         cfg.api_key.clear();
-        let e = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}, None).unwrap_err();
+        let e = openrouter_send(&cfg, "sys", &[], &[], &mut |_| {}, &AtomicBool::new(false), None).unwrap_err();
         assert!(e.to_string().contains("sign in to Traces AI"));
     }
 
@@ -1306,7 +1428,7 @@ mod tests {
         ] {
             let (base, _req) = serve_once(status, "application/json", body);
             let started = std::time::Instant::now();
-            match openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}, None) {
+            match openrouter_send(&config("openrouter", format!("{base}/api/v1"), "x/y"), "sys", &[], &[], &mut |_| {}, &AtomicBool::new(false), None) {
                 Err(CoreError::Http { status, code, message }) => assert_eq!((status, code.as_str(), message.as_str()), want),
                 other => panic!("expected an HTTP error, got {other:?}"),
             }
