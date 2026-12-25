@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var networkTools = true
     @State private var pickingModel: ProviderRef?
     @State private var configuring: ProviderRef?
+    @State private var pickedSignedOut = false
     @Environment(\.dismiss) private var dismiss
 
     init(doc: DocumentModel?) { self.doc = doc }
@@ -19,12 +20,13 @@ struct SettingsView: View {
                 Section {
                     ProviderStack(providers: Self.providers, active: activeProvider, tint: (Theme.accent, Color(hex: 0x1C7C8C)),
                                   model: modelName, prompt: prompt, use: use,
-                                  pickModel: { id in if hasKey(id) { pickingModel = ProviderRef(id: id) } else { configuring = ProviderRef(id: id) } },
+                                  // Traces AI lists its models before anyone signs in.
+                                  pickModel: { id in if hasKey(id) || id == "aiproxy" { pickingModel = ProviderRef(id: id) } else { configuring = ProviderRef(id: id) } },
                                   settings: { id in configuring = ProviderRef(id: id) })
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 } header: { Text("Agent") } footer: {
-                    Text("The agent runs on the one marked In use. Each keeps its own model and key.")
+                    Text("The agent runs on the one marked In use: tap a card to use it. Each keeps its own model and key.")
                 }
                 if AppSettings.managerAvailable { managerSection }
                 if let doc {
@@ -54,7 +56,10 @@ struct SettingsView: View {
             .onAppear { if let doc { networkTools = doc.project.settings().networkTools } }
             .task(id: proxy.server) { await proxy.refreshStatus() }
             .task { await settings.loadAIProxyModels() }   // the model names on the cards
-            .sheet(item: $pickingModel) { ModelPickerSheet(provider: $0.id) }
+            // A Traces AI model picked while signed out: on to the sign-in.
+            .sheet(item: $pickingModel, onDismiss: { if pickedSignedOut { pickedSignedOut = false; configuring = ProviderRef(id: "aiproxy") } }) { p in
+                ModelPickerSheet(provider: p.id) { if p.id == "aiproxy", !hasKey(p.id) { pickedSignedOut = true } }
+            }
             .sheet(item: $configuring) { ProviderSettingsSheet(provider: $0.id) }
         }
         #if os(macOS)
@@ -126,9 +131,8 @@ extension SettingsView {
     /// The providers' cards, in list order.
     static let providers = [
         ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model, no API keys", look: .house, note: "Powered by Intelligram",
-                         points: [.init(symbol: "heart.fill", text: "Supports Traces' development"),
-                                  .init(symbol: "creditcard.fill", text: "One bill for all models"),
-                                  .init(symbol: "arrow.triangle.2.circlepath", text: "Replies come through Intelligram, so they are never interrupted and no message is lost")]),
+                         points: ["Supports Traces' development", "One bill for all models",
+                                  "Replies come through Intelligram, so they are never interrupted and no message is lost"]),
         ProviderCardInfo(id: "openrouter", title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
         ProviderCardInfo(id: "anthropic", title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
         ProviderCardInfo(id: "openai-api", title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),
@@ -151,12 +155,12 @@ extension SettingsView {
     }
 
     func modelName(_ provider: String) -> String? {
-        guard hasKey(provider), !settings.model(provider: provider).isEmpty else { return nil }
+        guard hasKey(provider) || provider == "aiproxy", !settings.model(provider: provider).isEmpty else { return nil }
         return settings.label(provider: provider)
     }
 
     func prompt(_ provider: String) -> String {
-        if !hasKey(provider) { return provider == "aiproxy" ? "Sign in" : "Add a key" }
+        if !hasKey(provider) { return provider == "aiproxy" ? "See models" : "Add a key" }
         return "Choose a model"
     }
 
@@ -203,6 +207,8 @@ struct ProviderRef: Identifiable { let id: String }
 /// One provider's models, searchable, with prices; a tap picks one and closes.
 struct ModelPickerSheet: View {
     let provider: String
+    /// Called when a Traces AI model is picked, before the sheet closes.
+    var picked: () -> Void = {}
     @Bindable var settings = AppSettings.shared
     @State private var search = ""
     @Environment(\.dismiss) private var dismiss
@@ -211,7 +217,7 @@ struct ModelPickerSheet: View {
         NavigationStack {
             Group {
                 switch provider {
-                case "aiproxy": OpenRouterModelList(settings: settings, aiProxy: true)
+                case "aiproxy": OpenRouterModelList(settings: settings, aiProxy: true, picked: picked)
                 case "openrouter": OpenRouterModelList(settings: settings)
                 default: list
                 }
@@ -456,6 +462,8 @@ struct OpenRouterModelList: View {
     var aiProxy = false
     /// Choosing the manager's model on that provider, not the boards'.
     var manager = false
+    /// Called when a model is picked, before the list closes.
+    var picked: () -> Void = {}
     @State private var search = ""
     @Environment(\.dismiss) private var dismiss
 
@@ -467,7 +475,7 @@ struct OpenRouterModelList: View {
                 HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) }
             }
             ForEach(filtered) { m in
-                Button { choose(m.id); dismiss() } label: {
+                Button { choose(m.id); picked(); dismiss() } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 4) {

@@ -118,10 +118,11 @@ final class AppSettings {
     func loadAIProxyModels() async {
         await loadOpenRouterModels()
         let proxy = AIProxy.shared
-        if let a = proxy.account, proxyModelsBase != a.baseUrl,
-           let list = try? await OpenRouter.toolModels(base: a.baseUrl, key: a.key) {
+        // The server's list is public: signed out, the same models and prices show, with no key.
+        let base = proxy.baseURL
+        if proxyModelsBase != base, let list = try? await OpenRouter.toolModels(base: base, key: proxy.account?.key) {
             proxyModels = list
-            proxyModelsBase = a.baseUrl
+            proxyModelsBase = base
         }
         if aiProxyModel.isEmpty || (aiProxyModel == AIProxy.echoModel && !proxy.isTest) {
             aiProxyModel = openRouterModel.isEmpty ? OpenRouter.suggested(aiProxyModels).first ?? "" : openRouterModel
