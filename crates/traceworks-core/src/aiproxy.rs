@@ -1,15 +1,15 @@
-//! AI Proxy: the paid way to use models without your own key. The user signs in by email in the
+//! Intelligram: the paid way to use models without your own key. The user signs in by email in the
 //! browser (`ASWebAuthenticationSession`), the proxy hands back a key, and the agent then runs as the
 //! OpenRouter provider with base URL `{host}/api/v1` and that key. The contract is in
-//! aiproxy/docs/APP_INTEGRATION.md; this is the part that's plain string work (the connect URL and the
+//! intelligram/docs/APP_INTEGRATION.md; this is the part that's plain string work (the connect URL and the
 //! callback), so it is tested here. Swift does the session, the Keychain and `GET /key`.
 
 use crate::{CoreError, Result};
 
 /// Real money: Stripe live, real OpenRouter models.
-pub const LIVE_HOST: &str = "https://aiproxy.sammyy.dev";
+pub const LIVE_HOST: &str = "https://intelligram.org";
 /// For development: Stripe test mode, separate accounts; `@example.com` signs in with `000000`.
-pub const TEST_HOST: &str = "https://aiproxy-test.sammyy.dev";
+pub const TEST_HOST: &str = "https://dev.intelligram.org";
 const APP: &str = "traces";
 /// The callback scheme (ASWebAuthenticationSession catches it; no Info.plist entry needed).
 pub const CALLBACK_SCHEME: &str = "traces";
@@ -75,25 +75,25 @@ mod tests {
     #[test]
     fn connect_url() {
         assert_eq!(aiproxy_connect_url(false, "abc".into()),
-                   "https://aiproxy.sammyy.dev/connect?app=traces&redirect_uri=traces%3A%2F%2Faiproxy&state=abc");
-        assert!(aiproxy_connect_url(true, "s".into()).starts_with("https://aiproxy-test.sammyy.dev/connect?app=traces&"));
+                   "https://intelligram.org/connect?app=traces&redirect_uri=traces%3A%2F%2Faiproxy&state=abc");
+        assert!(aiproxy_connect_url(true, "s".into()).starts_with("https://dev.intelligram.org/connect?app=traces&"));
     }
 
     #[test]
     fn callback_parses_and_checks_state() {
-        let cb = "traces://aiproxy?key=sk-aip-123&base_url=https%3A%2F%2Faiproxy-test.sammyy.dev%2Fapi%2Fv1&email=a%40example.com&state=s1";
+        let cb = "traces://aiproxy?key=sk-aip-123&base_url=https%3A%2F%2Fdev.intelligram.org%2Fapi%2Fv1&email=a%40example.com&state=s1";
         assert_eq!(aiproxy_parse_callback(cb.into(), true, "s1".into()).unwrap(),
-                   AiProxyAccount { key: "sk-aip-123".into(), email: "a@example.com".into(), base_url: "https://aiproxy-test.sammyy.dev/api/v1".into() });
+                   AiProxyAccount { key: "sk-aip-123".into(), email: "a@example.com".into(), base_url: "https://dev.intelligram.org/api/v1".into() });
         // Unencoded values, as the contract writes them, read the same.
-        let raw = "traces://aiproxy?key=sk-aip-1&base_url=https://aiproxy.sammyy.dev/api/v1&email=u@x.com&state=z";
-        assert_eq!(aiproxy_parse_callback(raw.into(), false, "z".into()).unwrap().base_url, "https://aiproxy.sammyy.dev/api/v1");
+        let raw = "traces://aiproxy?key=sk-aip-1&base_url=https://intelligram.org/api/v1&email=u@x.com&state=z";
+        assert_eq!(aiproxy_parse_callback(raw.into(), false, "z".into()).unwrap().base_url, "https://intelligram.org/api/v1");
         // Wrong or missing state, another server, a missing key, the wrong scheme: refused.
         assert!(aiproxy_parse_callback(cb.into(), true, "other".into()).is_err());
         assert!(aiproxy_parse_callback(cb.into(), true, "".into()).is_err());
         assert!(aiproxy_parse_callback(cb.into(), false, "s1".into()).is_err());
         assert!(aiproxy_parse_callback(cb.replace("key=sk-aip-123", "key="), true, "s1".into()).is_err());
         assert!(aiproxy_parse_callback(cb.replace("traces://", "inkyai://"), true, "s1".into()).is_err());
-        let evil = "traces://aiproxy?key=k&base_url=https://aiproxy-test.sammyy.dev.evil.com/api/v1&state=s";
+        let evil = "traces://aiproxy?key=k&base_url=https://dev.intelligram.org.evil.com/api/v1&state=s";
         assert!(aiproxy_parse_callback(evil.into(), true, "s".into()).is_err());
         assert!(aiproxy_parse_callback("traces://aiproxy?error=cancelled&state=s".into(), true, "s".into()).is_err());
     }

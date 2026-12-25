@@ -1,7 +1,7 @@
 import SwiftUI
 import WebKit
 
-/// "TEST" next to the provider while the Test AI Proxy server is selected.
+/// "TEST" next to the provider while the Test Intelligram server is selected.
 struct AIProxyTestBadge: View {
     var body: some View {
         Text("TEST").font(.caption2.weight(.heavy)).foregroundStyle(.white)
@@ -49,7 +49,7 @@ struct AIProxySpendMeter: View {
     }
 }
 
-/// The AI Proxy account dashboard (card, receipts, daily limit, usage), signed in with the stored key.
+/// Intelligram account dashboard (card, receipts, daily limit, usage), signed in with the stored key.
 /// Stripe pages open in the same view. Nothing is kept between presentations; closing refreshes the
 /// status (a 401 there means this app was disconnected: signed out).
 struct ManageAccountSheet: View {

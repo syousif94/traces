@@ -6,8 +6,8 @@
 //! - [`agent::Agent`]: the tool-calling loop with Claude (Anthropic API) and OpenRouter providers.
 //! - [`manager::Manager`]: the one chat across all boards; it works on the open board, delegates to worker
 //!   chats on other models and keeps todos, a log and its AGENTS.md.
-//! - [`aiproxy`]: the AI Proxy sign-in (connect URL and callback); the proxy itself is the OpenRouter provider.
-//! - [`jobs`]: AI Proxy background requests: model calls the server finishes while the app is away.
+//! - [`aiproxy`]: Intelligram sign-in (connect URL and callback); the proxy itself is the OpenRouter provider.
+//! - [`jobs`]: Intelligram background requests: model calls the server finishes while the app is away.
 //! - [`EngineHost`]: implemented in Swift; runs the embedded tscircuit engine and the renderers.
 
 uniffi::setup_scaffolding!();
@@ -37,7 +37,7 @@ pub enum CoreError {
     #[error("model: {0}")]
     Model(String),
     /// A model server answered with an error status. `code` is the OpenAI-shaped `error.code`
-    /// (AI Proxy: `payment_required`, `daily_limit`), `message` the server's own words.
+    /// (Intelligram: `payment_required`, `daily_limit`), `message` the server's own words.
     #[error("model: HTTP {status}: {message}")]
     Http { status: u16, code: String, message: String },
 }

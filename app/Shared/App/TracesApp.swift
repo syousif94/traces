@@ -63,7 +63,7 @@ struct ProjectWindow: View {
             guard on else { return }
             if let doc { AppRouter.shared.front(doc) } else { offer() }
         }
-        // Back from the background: a model call AI Proxy finished meanwhile is picked up.
+        // Back from the background: a model call Intelligram finished meanwhile is picked up.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { AppRouter.shared.resumePending() }
         }
@@ -177,7 +177,7 @@ struct RootView: View {
             }
             AppRouter.shared.ready()
         }
-        // Back from the background: a model call AI Proxy finished meanwhile is picked up.
+        // Back from the background: a model call Intelligram finished meanwhile is picked up.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { AppRouter.shared.resumePending() }
         }

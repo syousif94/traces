@@ -43,7 +43,7 @@ enum OpenRouter {
         var errorDescription: String? { message }
     }
 
-    /// Every model OpenRouter (or an OpenRouter-compatible server such as AI Proxy, with its key) lists
+    /// Every model OpenRouter (or an OpenRouter-compatible server such as Intelligram, with its key) lists
     /// that can call tools, by name.
     static func toolModels(base: String = base, key: String? = nil) async throws -> [Model] {
         struct List: Decodable { let data: [Listed] }

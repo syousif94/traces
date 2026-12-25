@@ -1,4 +1,4 @@
-//! AI Proxy background requests (aiproxy/docs/APP_INTEGRATION.md, "Background requests"): a model
+//! Intelligram background requests (intelligram/docs/APP_INTEGRATION.md, "Background requests"): a model
 //! call the server finishes without the app. iOS suspends the app, the connection drops, and the
 //! reply is still there to read when the app comes back; if the app never confirmed it, the
 //! user gets a notification.

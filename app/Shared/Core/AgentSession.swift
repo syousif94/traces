@@ -28,7 +28,7 @@ final class AgentSession {
         var live = false
         /// The model call that produced this text (or, with no text, this step's first tool call).
         var usage: Usage? = nil
-        /// Errors: the HTTP status when AI Proxy refused the call (401 signed out, 402 payment, 429 daily
+        /// Errors: the HTTP status when Intelligram refused the call (401 signed out, 402 payment, 429 daily
         /// limit), so the row can offer Sign in or Manage account. 0 otherwise.
         var proxyStatus = 0
         /// A delegated chat's step: the id of the manager's `delegate` call it belongs under.
@@ -198,7 +198,7 @@ final class AgentSession {
         if let chat = chats.first(where: { $0.id == id }) { open(chat) }
     }
 
-    /// Whether this chat's last model call (an AI Proxy background request) was never finished here.
+    /// Whether this chat's last model call (an Intelligram background request) was never finished here.
     var hasPendingStep: Bool { !running && (core?.pendingStep() ?? agent?.pendingStep() ?? false) }
 
     /// Carry on a turn whose model call was running when the app was closed or lost the server: AI
@@ -276,7 +276,7 @@ final class AgentSession {
             items.append(Item(id: UUID().uuidString, kind: .error, text: "Sign in to Traces AI to use the agent.", proxyStatus: 401))
             return
         }
-        // AI Proxy tells the user when a reply is ready and the app is away: ask the first time it is used.
+        // Intelligram tells the user when a reply is ready and the app is away: ask the first time it is used.
         if provider == "aiproxy" { Push.shared.askOnce() }
         draft = ""
         lastRequest = text

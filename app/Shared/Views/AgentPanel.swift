@@ -292,7 +292,7 @@ Text("Traces AI").tag("aiproxy")
         }
     }
 
-    /// AI Proxy refusals: signed out → Sign in (in Settings); payment or the daily limit → Manage account.
+    /// Intelligram refusals: signed out → Sign in (in Settings); payment or the daily limit → Manage account.
     @ViewBuilder private func proxyAction(_ i: AgentSession.Item) -> some View {
         let signedIn = AIProxy.shared.signedIn
         if i.proxyStatus == 401, !signedIn, let openSettings {

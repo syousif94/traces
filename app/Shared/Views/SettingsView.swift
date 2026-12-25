@@ -125,7 +125,7 @@ extension SettingsView {
 extension SettingsView {
     /// The providers' cards, in list order.
     static let providers = [
-        ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model on one bill, no API keys", look: .house),
+        ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model on one bill, no API keys", look: .house, note: "Powered by Intelligram"),
         ProviderCardInfo(id: "openrouter", title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
         ProviderCardInfo(id: "anthropic", title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
         ProviderCardInfo(id: "openai-api", title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),
@@ -370,6 +370,7 @@ struct ProviderSettingsSheet: View {
                         Text("Traces AI").font(.title3.weight(.semibold))
                         if proxy.isTest { AIProxyTestBadge() }
                     }
+                    Text("Powered by Intelligram").font(.caption).foregroundStyle(.secondary)
                     Text(proxy.account.map { proxy.status?.email ?? $0.email } ?? "Every model, no API keys")
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
@@ -448,7 +449,7 @@ struct ProviderSettingsSheet: View {
 /// OpenRouter's tool-calling models, searchable, with prices.
 struct OpenRouterModelList: View {
     @Bindable var settings: AppSettings
-    /// Choosing AI Proxy's model (its list, the echo model on the Test server) instead of OpenRouter's.
+    /// Choosing Intelligram's model (its list, the echo model on the Test server) instead of OpenRouter's.
     var aiProxy = false
     /// Choosing the manager's model on that provider, not the boards'.
     var manager = false

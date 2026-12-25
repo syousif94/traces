@@ -4,7 +4,7 @@ import UIKit
 import UserNotifications
 #endif
 
-/// Notifications from AI Proxy (aiproxy/docs/APP_INTEGRATION.md, "Notifications"): when a model call
+/// Notifications from Intelligram (intelligram/docs/APP_INTEGRATION.md, "Notifications"): when a model call
 /// finishes while the app is away, the server sends "your reply is ready" to the devices registered
 /// for the account. Tapping it opens the board and chat it belongs to, which carries on from the
 /// stored reply.
@@ -29,13 +29,13 @@ final class Push: NSObject {
         register()
     }
 
-    /// Asks Apple for the device token, which then goes to AI Proxy. Shows nothing. Signed in only.
+    /// Asks Apple for the device token, which then goes to Intelligram. Shows nothing. Signed in only.
     func register() {
         guard AIProxy.shared.signedIn else { return }
         UIApplication.shared.registerForRemoteNotifications()
     }
 
-    /// The first message sent with AI Proxy: ask whether notifications may be shown (the system asks once).
+    /// The first message sent with Intelligram: ask whether notifications may be shown (the system asks once).
     func askOnce() {
         guard !asked else { return }
         asked = true

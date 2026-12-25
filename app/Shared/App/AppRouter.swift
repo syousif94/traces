@@ -150,7 +150,7 @@ final class AppRouter {
         lastBoard = document?.name
     }
 
-    // MARK: AI Proxy background requests
+    // MARK: Intelligram background requests
 
     /// The board that was open last (its name), to carry on its chat after a relaunch.
     var lastBoard: String? {
@@ -178,7 +178,7 @@ final class AppRouter {
     }
 
     /// At launch and whenever the app becomes active: a chat whose model call was still running
-    /// when the app went away carries on from the reply AI Proxy kept. With no board open, the one
+    /// when the app went away carries on from the reply Intelligram kept. With no board open, the one
     /// that was open last comes back first, since the reply's tool calls act on it.
     func resumePending() {
         guard open != nil, AIProxy.shared.signedIn else { return }

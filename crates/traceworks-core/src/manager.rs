@@ -102,7 +102,7 @@ impl Manager {
         jobs::cancel_in_flight(&self.in_flight);
     }
 
-    /// Whether the current chat has a background step (AI Proxy) that was never finished here.
+    /// Whether the current chat has a background step (Intelligram) that was never finished here.
     pub fn pending_step(&self) -> bool {
         if self.busy.load(Ordering::SeqCst) {
             return false;

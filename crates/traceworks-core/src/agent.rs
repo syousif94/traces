@@ -27,7 +27,7 @@ pub struct ModelConfig {
     /// form on `base_url` https://api.openai.com/v1, without OpenRouter's extras such as web search)
     pub provider: String,
     /// e.g. https://api.anthropic.com or https://openrouter.ai/api/v1; for "openrouter" any
-    /// OpenRouter-compatible server, such as AI Proxy's `{host}/api/v1` (empty: openrouter.ai).
+    /// OpenRouter-compatible server, such as Intelligram's `{host}/api/v1` (empty: openrouter.ai).
     pub base_url: String,
     pub model: String,
     pub api_key: String,
@@ -35,7 +35,7 @@ pub struct ModelConfig {
     pub vision: bool,
     /// Anthropic effort: "low" | "medium" | "high" | "xhigh" | "max"
     pub effort: String,
-    /// AI Proxy only ("openrouter" on the proxy's base URL): send each model call as a background
+    /// Intelligram only ("openrouter" on the proxy's base URL): send each model call as a background
     /// request, which the server finishes without the app (see [`jobs`](crate::jobs)). Off for a
     /// user's own OpenRouter key and for the Claude API.
     pub background: bool,
@@ -287,7 +287,7 @@ fn kept(mut ev: Value) -> Value {
 /// call limit is reached or `cancel` is set. The caller has already added the user's message to
 /// `th`. `emit(event, keep)` receives every event; kept ones are also saved in `th.ui`.
 ///
-/// With `config.background` (AI Proxy) each model call is a background request: `bg` names it and
+/// With `config.background` (Intelligram) each model call is a background request: `bg` names it and
 /// says where the thread is saved at the start of every step, with a record of the step in
 /// progress beside it. `resume`: start from the stored reply of that job instead of a new call.
 #[allow(clippy::too_many_arguments)]
@@ -386,7 +386,7 @@ pub(crate) fn run_loop(
             Err(e) => {
                 let mut ev = json!({"type": "error", "message": e.to_string()});
                 // HTTP errors carry the status, code and the server's own message, so the panel can
-                // act on AI Proxy's 401 (signed out), 402 (payment) and 429 (daily limit).
+                // act on Intelligram's 401 (signed out), 402 (payment) and 429 (daily limit).
                 if let CoreError::Http { status, code, message } = &e {
                     ev["status"] = json!(status);
                     ev["code"] = json!(code);
@@ -583,7 +583,7 @@ impl Agent {
         self.run(th, &config, None, message, host, listener)
     }
 
-    /// Whether the current thread has a background step (AI Proxy) that was never finished here:
+    /// Whether the current thread has a background step (Intelligram) that was never finished here:
     /// the app was closed or lost the server while a model call was running. `resume_turn` picks it up.
     pub fn pending_step(&self) -> bool {
         if self.busy.load(Ordering::SeqCst) {
@@ -722,7 +722,7 @@ pub(crate) fn http_error(code: u16, r: ureq::Response) -> (CoreError, bool) {
         Value::Null => String::new(),
         other => other.to_string(),
     };
-    // A daily spending limit (AI Proxy) won't lift in a few seconds; rate limits and 5xx might.
+    // A daily spending limit (Intelligram) won't lift in a few seconds; rate limits and 5xx might.
     let retry = (code == 429 && kind != "daily_limit") || code >= 500;
     let message = err["message"].as_str().map(str::to_string).unwrap_or(text);
     (CoreError::Http { status: code, code: kind, message }, retry)
@@ -1035,7 +1035,7 @@ const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 /// Exa's list price per search (up to 10 results), the engine asked for: used when a reply counts its
 /// searches without pricing them. (Same figure as `Usage.searchPrice` in Nurby.)
 const SEARCH_PRICE: f64 = 0.007;
-/// AI Proxy's free test model: it calls no tools.
+/// Intelligram's free test model: it calls no tools.
 const ECHO_MODEL: &str = "aiproxy/echo";
 
 /// The server a config's OpenRouter-form calls go to, ending in `/v1`: `chat/completions` (and AI
@@ -1114,7 +1114,7 @@ fn openai_model(model: &str) -> bool {
     model.trim_start_matches('~').starts_with("openai/")
 }
 
-/// `call`: send it as an AI Proxy background request (or pick one up), see [`jobs`](crate::jobs).
+/// `call`: send it as an Intelligram background request (or pick one up), see [`jobs`](crate::jobs).
 fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &[Value], on_thinking: &mut dyn FnMut(&str), cancel: &AtomicBool, call: Option<&mut jobs::Call>) -> Result<Reply> {
     let base = api_base(cfg);
     // OpenAI's own API: it refuses OpenRouter's extra fields and has no web search tool to offer.
@@ -1132,7 +1132,7 @@ fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &
         .map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}))
         .collect();
     if !plain && cfg.model != ECHO_MODEL {
-        // OpenRouter's server tool (AI Proxy passes it on): the model decides when to search and
+        // OpenRouter's server tool (Intelligram passes it on): the model decides when to search and
         // OpenRouter runs it. Exa, so each search has one known price.
         tools.push(json!({"type": "openrouter:web_search", "parameters": {"engine": "exa", "max_results": 5}}));
     }
@@ -1395,7 +1395,7 @@ mod tests {
         assert!(seen.recv().unwrap().contains("openrouter:web_search"));
     }
 
-    /// AI Proxy is the OpenRouter provider on another base URL: requests go to `{base}/chat/completions`
+    /// Intelligram is the OpenRouter provider on another base URL: requests go to `{base}/chat/completions`
     /// there, with the proxy key as the bearer token.
     #[test]
     fn openrouter_uses_configured_base_url() {

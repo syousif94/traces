@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// App-wide model settings. Per-project provider/model live in `.traceworks/settings.json`; the API
-/// keys are in the Keychain. Providers: "aiproxy" (Traces AI: the AI Proxy, `AIProxy`, which is the
+/// keys are in the Keychain. Providers: "aiproxy" (Traces AI: Intelligram, `AIProxy`, which is the
 /// OpenRouter provider on the proxy's base URL with its key), "openrouter", "anthropic" (Claude API) and
 /// "openai-api" (OpenAI's own API; not "openai", which old projects used for a local provider), each of
 /// the last three with the user's own key.
@@ -37,7 +37,7 @@ final class AppSettings {
     static let managerAvailable = false
     var managerEnabled: Bool { didSet { d.set(managerEnabled, forKey: "managerEnabled") } }
     var managerProvider: String { didSet { d.set(managerProvider, forKey: "managerProvider") } }
-    /// The manager's model on each provider ("" on OpenRouter and AI Proxy: the one picked there).
+    /// The manager's model on each provider ("" on OpenRouter and Intelligram: the one picked there).
     var managerAnthropicModel: String { didSet { d.set(managerAnthropicModel, forKey: "managerAnthropicModel") } }
     var managerOpenRouterModel: String { didSet { d.set(managerOpenRouterModel, forKey: "managerOpenRouterModel") } }
     var managerAIProxyModel: String { didSet { d.set(managerAIProxyModel, forKey: "managerAIProxyModel") } }
@@ -104,7 +104,7 @@ final class AppSettings {
         }
     }
 
-    /// AI Proxy's models: the proxy's list once signed in (else OpenRouter's, for choosing ahead),
+    /// Intelligram's models: the proxy's list once signed in (else OpenRouter's, for choosing ahead),
     /// with the free echo model first on the Test server.
     var aiProxyModels: [OpenRouter.Model] {
         let list = proxyModels.isEmpty ? openRouterModels : proxyModels

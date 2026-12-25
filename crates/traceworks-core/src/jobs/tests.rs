@@ -1,4 +1,4 @@
-//! Background requests against a local stand-in for AI Proxy (nothing here reaches a real host):
+//! Background requests against a local stand-in for Intelligram (nothing here reaches a real host):
 //! the headers, the job id, the ack, a connection that drops mid-reply, a POST that gets no
 //! answer, picking a step up after a relaunch, and stopping.
 

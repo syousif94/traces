@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import AuthenticationServices
 
-/// AI Proxy: pay-as-you-go models without your own key (aiproxy/docs/APP_INTEGRATION.md). Signing in
+/// Intelligram: pay-as-you-go models without your own key (intelligram/docs/APP_INTEGRATION.md). Signing in
 /// by email in the browser gives a key; the agent then runs as the OpenRouter provider on the proxy's
 /// `base_url` with that key. Each server (Live / Test) keeps its own sign-in in the Keychain
 /// (`aiproxy-live` / `aiproxy-test`), so switching doesn't sign out. URL building and the callback check
@@ -62,7 +62,8 @@ final class AIProxy {
         statusError = nil
         account = Keychain.get(keychainAccount)
             .flatMap { try? JSONDecoder().decode(Stored.self, from: Data($0.utf8)) }
-            .map { AiProxyAccount(key: $0.key, email: $0.email, baseUrl: $0.base_url) }
+            // A sign-in saved under the server's earlier address (aiproxy.sammyy.dev) moves to this one.
+            .map { AiProxyAccount(key: $0.key, email: $0.email, baseUrl: $0.base_url.hasPrefix(host + "/") ? $0.base_url : "\(host)/api/v1") }
     }
 
     private func store(_ a: AiProxyAccount?) {
