@@ -110,6 +110,8 @@ final class DocumentModel {
         didSet { if viewMode != .code { UserDefaults.standard.set(viewMode.rawValue, forKey: viewModeKey) } }
     }
     private var viewModeKey: String { "viewMode." + Thumbnails.key(for: url) }
+    /// A new board: the studio opens on the chat (`StudioWorkspace.openOnChat`).
+    var opensOnChat = false
     var tool: CanvasTool = .select
     /// The selected parts in the order they were picked. The last is the primary one: the position
     /// fields, the context menu and the agent's context act on it.

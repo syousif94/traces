@@ -90,8 +90,8 @@ final class AppRouter {
             d = open
         } else {
             d = try DocumentModel(url: url, securityScoped: scoped)
-            // New boards start on the schematic.
-            if new { d.viewMode = .schematic }
+            // New boards start on the schematic, with the chat open.
+            if new { d.viewMode = .schematic; d.opensOnChat = true }
         }
         add(d)
         if !shown, let show = show ?? (newWindow ? nil : startPages.last?.show) { show(d) }

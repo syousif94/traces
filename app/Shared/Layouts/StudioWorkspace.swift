@@ -145,6 +145,8 @@ struct StudioWorkspace: View {
     var body: some View {
         ZStack {
             palette.canvas.ignoresSafeArea()
+                .onAppear(perform: openOnChat)
+                .onChange(of: doc.opensOnChat) { _, _ in openOnChat() }
             // An overlay, so the views never size the studio: their padding follows its insets, and
             // growing it past the screen would change those again (a layout loop with the keyboard up).
             Color.clear
@@ -624,6 +626,13 @@ struct StudioWorkspace: View {
     private func openLibrary() { library = true }
 
     private func closeLibrary() { library = false }
+
+    /// A new board opens on the chat (`DocumentModel.opensOnChat`, set when it is made).
+    private func openOnChat() {
+        guard doc.opensOnChat else { return }
+        doc.opensOnChat = false
+        ask("")
+    }
 
     /// A tool that asks the agent: send it, or (empty) bring the composer up.
     private func ask(_ prompt: String) {

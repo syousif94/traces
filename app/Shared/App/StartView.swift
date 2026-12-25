@@ -17,6 +17,8 @@ struct StartView: View {
     @State private var naming: URL?
     @State private var showSettings = false
     @State private var error: String?
+    /// A board started from a description is being named (`OnDeviceAI`, a second or two).
+    @State private var starting = false
     @State private var prompt = ""
     @State private var forgetting: ProjectStore.Item?
     @State private var deleting: ProjectStore.Item?
@@ -131,7 +133,7 @@ struct StartView: View {
                         .frame(width: 34, height: 34).background(prompt.isEmpty ? Color.gray : palette.accent, in: .circle)
                 }
                 .buttonStyle(.plain)
-                .disabled(prompt.isEmpty || (managed && AgentSession.manager.running))
+                .disabled(prompt.isEmpty || starting || (managed && AgentSession.manager.running))
                 .accessibilityLabel(managed ? "Send to the manager" : "Start board")
             }
             if managed, !AgentSession.manager.items.isEmpty || AgentSession.manager.managerState.openTodos > 0 {
@@ -143,24 +145,20 @@ struct StartView: View {
         .glassEffect(in: .rect(cornerRadius: 26))
     }
 
-    /// Which provider the new board's agent starts on (shared with the boards' own model menus).
+
+    /// The provider and model new boards start on; a tap opens Settings, where they are chosen.
     private var providerMenu: some View {
         let settings = AppSettings.shared
-        return Menu {
-            Picker("Model", selection: Binding(get: { settings.provider }, set: { settings.provider = $0 })) {
-Text("Traces AI").tag("aiproxy")
-                Text("OpenRouter").tag("openrouter")
-                Text("Anthropic").tag("anthropic")
-                Text("OpenAI").tag("openai-api")
-            }
-        } label: {
+        return Button { showSettings = true } label: {
             HStack(spacing: 4) {
                 if settings.provider == "aiproxy", AIProxy.shared.isTest { AIProxyTestBadge() }
                 Text(settings.label(provider: settings.provider)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
             }
+            .contentShape(.rect)
         }
-        .menuStyle(.button).buttonStyle(.plain).fixedSize()
-        .task { await settings.loadOpenRouterModels() }
+        .buttonStyle(.plain).fixedSize()
+        .accessibilityLabel("Model").accessibilityHint("Opens Settings")
     }
 
     /// Scrolls sideways when the buttons don't fit, running to the screen edges.
@@ -279,13 +277,19 @@ Text("Traces AI").tag("aiproxy")
             return
         }
         guard let t = store.blankTemplate else { error = "No project template in the app bundle."; return }
-        let name = text.split(separator: " ").prefix(4).joined(separator: "-").lowercased()
-            .filter { $0.isLetter || $0.isNumber || $0 == "-" }
-        do {
-            let url = try store.create(from: t, name: name.isEmpty ? "board" : name)
-            prompt = ""
-            open(url, false, text, true)
-        } catch { self.error = error.localizedDescription }
+        guard !starting else { return }
+        starting = true
+        Task {
+            defer { starting = false }
+            // The device's own model names the board from the request; without it, the request's first words do.
+            let words = await OnDeviceAI.projectName(for: text, what: "a circuit board") ?? text.split(separator: " ").prefix(4).joined(separator: " ")
+            let name = words.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).joined(separator: "-")
+            do {
+                let url = try store.create(from: t, name: name.isEmpty ? "board" : name)
+                prompt = ""
+                open(url, false, text, true)
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }
 

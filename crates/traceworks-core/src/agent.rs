@@ -51,7 +51,8 @@ pub struct ModelConfig {
 /// "search_cost"?,"sources"?}` (one per model call, before that call's text and tool events; `cost` only when
 /// the server reports it; `searches`: web searches the model ran through OpenRouter's tool, `search_cost` their
 /// share of `cost`, `sources` the pages found as `[{"title","url"}]`),
-/// `{"type":"done","summary","stopped"}`.
+/// `{"type":"question","id","text","options"}` (the model asked the user something with `ask_user`: the turn
+/// ends there, and the next message is its answer), `{"type":"done","summary","stopped"}`.
 #[uniffi::export(with_foreign)]
 pub trait AgentListener: Send + Sync {
     fn on_event(&self, event_json: String);
@@ -64,6 +65,9 @@ pub(crate) struct Thread {
     pub(crate) ui: Vec<Value>,
     /// The last turn's closing words, cut short: what the manager reads instead of the whole chat.
     pub(crate) summary: String,
+    /// What the chat is about, in a few words (the app writes it with the device's own model). Empty:
+    /// the chat goes by its first message.
+    pub(crate) title: String,
 }
 
 #[derive(uniffi::Object)]
@@ -115,11 +119,12 @@ pub(crate) fn load_thread(path: &std::path::Path) -> Option<Thread> {
         messages: v["messages"].as_array().cloned().unwrap_or_default(),
         ui: v["ui"].as_array().cloned().unwrap_or_default(),
         summary: v["summary"].as_str().unwrap_or("").to_string(),
+        title: v["title"].as_str().unwrap_or("").to_string(),
     })
 }
 
 pub(crate) fn new_thread() -> Thread {
-    Thread { id: format!("{}", now_secs()), messages: vec![], ui: vec![], summary: String::new() }
+    Thread { id: format!("{}", now_secs()), messages: vec![], ui: vec![], summary: String::new(), title: String::new() }
 }
 
 /// A new thread whose id no saved thread in `dir` has (ids are the second they were made).
@@ -136,7 +141,7 @@ pub(crate) fn new_thread_in(dir: &std::path::Path) -> Thread {
 
 pub(crate) fn save_thread(dir: &std::path::Path, th: &Thread) {
     let _ = std::fs::create_dir_all(dir);
-    let v = json!({"id": th.id, "summary": th.summary, "messages": th.messages, "ui": th.ui});
+    let v = json!({"id": th.id, "summary": th.summary, "title": th.title, "messages": th.messages, "ui": th.ui});
     let _ = std::fs::write(dir.join(format!("{}.json", th.id)), serde_json::to_string(&v).unwrap_or_default());
 }
 
@@ -153,7 +158,8 @@ pub(crate) fn threads_list(dir: &std::path::Path) -> Vec<Value> {
             let costs: Vec<f64> = th.ui.iter().filter(|e| e["type"] == "usage").filter_map(|e| e["cost"].as_f64()).collect();
             let said: Vec<&str> = th.ui.iter().filter(|e| e["type"] == "user" || e["type"] == "text").filter_map(|e| e["text"].as_str()).collect();
             let words: String = said.join("\n").to_lowercase().chars().take(20_000).collect();
-            let mut v = json!({"id": th.id, "title": cut_line(&first, 80), "updated": updated, "summary": th.summary, "words": words});
+            let title = if th.title.trim().is_empty() { cut_line(&first, 80) } else { th.title.trim().to_string() };
+            let mut v = json!({"id": th.id, "title": title, "updated": updated, "summary": th.summary, "words": words});
             if !costs.is_empty() {
                 v["cost"] = json!(costs.iter().sum::<f64>());
             }
@@ -190,6 +196,69 @@ pub(crate) trait Harness {
     /// Run one tool call. `emit(event, keep)` shows an event under this call while it runs (a
     /// delegated chat's steps); `keep` also saves it in the thread.
     fn call(&mut self, id: &str, name: &str, args: &Value, emit: &mut dyn FnMut(Value, bool)) -> ToolOutput;
+    /// Whether a person reads this chat, so the model may ask them something (`ask_user`). Not for
+    /// a delegated chat: nobody is there to answer.
+    fn asks_user(&self) -> bool {
+        false
+    }
+}
+
+/// The tool a model asks the user a question with. The loop answers it itself: the question is shown,
+/// the turn ends, and the user's next message goes back as the call's result (see [`push_user`]).
+pub(crate) const ASK_USER: &str = "ask_user";
+
+fn ask_user_def() -> Value {
+    json!({
+        "name": ASK_USER,
+        "description": "Ask the user a question and wait for their answer. Use it when the request can be read in ways that would \
+                        lead to different designs, or when a choice is theirs to make (a part, a size, a trade-off) and a wrong guess \
+                        would waste the work. Don't ask what you can find out with your tools or decide sensibly yourself. Ask one \
+                        short question, with the likely answers as options when there are some; the user can also answer in their \
+                        own words. Your turn ends with the question, and their answer comes back as this call's result.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "The question, in a sentence or two."},
+                "options": {"type": "array", "items": {"type": "string"}, "description": "Two to four short answers to pick from."}
+            },
+            "required": ["question"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// The `ask_user` calls of the last reply that have no answer yet.
+pub(crate) fn open_questions(messages: &[Value]) -> Vec<String> {
+    let Some(at) = messages.iter().rposition(|m| m["role"] == "assistant") else { return vec![] };
+    let blocks = |m: &Value| m["content"].as_array().cloned().unwrap_or_default();
+    let answered: Vec<String> = messages[at + 1..]
+        .iter()
+        .flat_map(blocks)
+        .filter(|b| b["type"] == "tool_result")
+        .filter_map(|b| b["tool_use_id"].as_str().map(str::to_string))
+        .collect();
+    blocks(&messages[at])
+        .iter()
+        .filter(|b| b["type"] == "tool_use" && b["name"] == ASK_USER)
+        .filter_map(|b| b["id"].as_str().map(str::to_string))
+        .filter(|id| !answered.contains(id))
+        .collect()
+}
+
+/// Adds the user's message (`text`, as the model gets it) to the thread: as the answer to the question
+/// the model asked last, when one is open, else as a new message.
+pub(crate) fn push_user(messages: &mut Vec<Value>, text: String) {
+    let open = open_questions(messages);
+    if open.is_empty() {
+        messages.push(json!({"role": "user", "content": [{"type": "text", "text": text}]}));
+        return;
+    }
+    let results: Vec<Value> = open.iter().map(|id| json!({"type": "tool_result", "tool_use_id": id, "is_error": false, "content": [{"type": "text", "text": text}]})).collect();
+    // The reply's other tool calls already have their results in the message after it.
+    match messages.last_mut().filter(|m| m["role"] == "user").and_then(|m| m["content"].as_array_mut()) {
+        Some(content) => content.extend(results),
+        None => messages.push(json!({"role": "user", "content": results})),
+    }
 }
 
 /// The board's tool registry on one project.
@@ -198,6 +267,8 @@ pub(crate) struct BoardHarness<'a> {
     pub host: &'a dyn EngineHost,
     /// Names the agent branch if this run makes the first write.
     pub slug_hint: String,
+    /// The user reads this chat (not a delegated one), so the model may ask them things.
+    pub ask: bool,
 }
 
 pub(crate) fn board_tool_defs() -> Vec<Value> {
@@ -211,6 +282,9 @@ impl Harness for BoardHarness<'_> {
     fn call(&mut self, _id: &str, name: &str, args: &Value, _emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
         tools::call(self.project, self.host, name, args, &self.slug_hint)
     }
+    fn asks_user(&self) -> bool {
+        self.ask
+    }
 }
 
 /// How a loop ended.
@@ -223,8 +297,39 @@ pub(crate) struct Outcome {
     pub drc: Option<String>,
 }
 
-/// What a thread is called in a notification: its first message, cut short.
+/// A chat that has no title yet and has been answered: `{"id", "request", "reply"}` (its first message
+/// and its latest reply, cut short), for the app to write a title from.
+pub(crate) fn untitled(th: &Thread) -> Option<String> {
+    if !th.title.trim().is_empty() {
+        return None;
+    }
+    let text = |kind: &str, e: &Value| (e["type"] == kind && e.get("task").is_none()).then(|| e["text"].as_str().unwrap_or("").trim().to_string()).filter(|t| !t.is_empty());
+    let request = th.ui.iter().find_map(|e| text("user", e))?;
+    let reply = th.ui.iter().rev().find_map(|e| text("text", e))?;
+    Some(json!({"id": th.id, "request": cut(&request, 1500), "reply": cut(&reply, 1500)}).to_string())
+}
+
+/// Gives the chat `id` in `dir` its title: the current one (`current`) or a saved one.
+pub(crate) fn name_thread(dir: &std::path::Path, current: &Mutex<Thread>, id: &str, title: &str) {
+    let title = cut_line(title.trim(), 80);
+    if title.is_empty() {
+        return;
+    }
+    let mut th = current.lock().unwrap();
+    if th.id == id {
+        th.title = title;
+        save_thread(dir, &th);
+    } else if let Some(mut saved) = load_thread(&dir.join(format!("{id}.json"))) {
+        saved.title = title;
+        save_thread(dir, &saved);
+    }
+}
+
+/// What a thread is called in a notification: its title, else its first message, cut short.
 pub(crate) fn thread_title(th: &Thread) -> String {
+    if !th.title.trim().is_empty() {
+        return cut_line(th.title.trim(), 60);
+    }
     th.ui.iter().find(|e| e["type"] == "user").and_then(|e| e["text"].as_str()).map(|t| cut_line(t.trim(), 60)).unwrap_or_default()
 }
 
@@ -301,7 +406,11 @@ pub(crate) fn run_loop(
     resume: Option<String>,
     emit: &mut dyn FnMut(&Value, bool),
 ) -> Result<Outcome> {
-    let tool_defs = harness.tool_defs();
+    let mut tool_defs = harness.tool_defs();
+    let asks = harness.asks_user();
+    if asks {
+        tool_defs.push(ask_user_def());
+    }
     let background = config.background && matches!(config.provider.as_str(), "openrouter" | "openai");
     let mut resume = resume.filter(|_| background);
     // The thread on disk and the record of the step in progress, when the loop ends.
@@ -434,6 +543,7 @@ pub(crate) fn run_loop(
             break;
         }
         let mut results = Vec::new();
+        let mut asked = false;
         for u in uses {
             let id = u["id"].as_str().unwrap_or("").to_string();
             let name = u["name"].as_str().unwrap_or("").to_string();
@@ -450,6 +560,13 @@ pub(crate) fn run_loop(
                 say!(json!({"type": "tool_start", "id": id, "name": name, "args": "", "input": ""}));
                 say!(json!({"type": "tool_end", "id": id, "name": name, "chip": "cut off", "ok": false, "result": msg}));
                 results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": true, "content": msg}));
+                continue;
+            }
+            if asks && name == ASK_USER {
+                // No result yet: the user's next message is the answer.
+                let options: Vec<&str> = args["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str()).filter(|o| !o.trim().is_empty()).collect();
+                say!(json!({"type": "question", "id": id, "text": args["question"].as_str().unwrap_or("").trim(), "options": options}));
+                asked = true;
                 continue;
             }
             let input = cut(&serde_json::to_string_pretty(&args).unwrap_or_default(), 4000);
@@ -503,7 +620,14 @@ pub(crate) fn run_loop(
             }
             results.push(json!({"type": "tool_result", "tool_use_id": id, "is_error": out.is_error, "content": blocks}));
         }
-        th.messages.push(json!({"role": "user", "content": results}));
+        if !results.is_empty() {
+            th.messages.push(json!({"role": "user", "content": results}));
+        }
+        if asked {
+            // The turn waits for the user here.
+            summary = turn_text;
+            break;
+        }
         if calls >= MAX_TOOL_CALLS {
             let msg = format!("I've used the {MAX_TOOL_CALLS} tool calls allowed in one turn. Reply \"continue\" to let me keep going, or review the diff so far.");
             say!(json!({"type": "text", "text": msg}));
@@ -523,9 +647,12 @@ pub(crate) fn run_loop(
 }
 
 /// The user's message as the model gets it, under the app's state.
+pub(crate) fn user_text(message: &str, context: &str) -> String {
+    if context.trim().is_empty() { message.to_string() } else { format!("<app_context>\n{context}\n</app_context>\n\n{message}") }
+}
+
 pub(crate) fn user_message(message: &str, context: &str) -> Value {
-    let text = if context.trim().is_empty() { message.to_string() } else { format!("<app_context>\n{context}\n</app_context>\n\n{message}") };
-    json!({"role": "user", "content": [{"type": "text", "text": text}]})
+    json!({"role": "user", "content": [{"type": "text", "text": user_text(message, context)}]})
 }
 
 #[uniffi::export]
@@ -563,6 +690,17 @@ impl Agent {
         Some(ui)
     }
 
+    /// The current thread, when it has been answered and has no title yet (see [`untitled`]).
+    /// Nothing while a turn runs.
+    pub fn untitled_thread(&self) -> Option<String> {
+        untitled(&*self.thread.try_lock().ok()?)
+    }
+
+    /// Give the thread `id` a title (blocks while a turn runs).
+    pub fn set_thread_title(&self, id: String, title: String) {
+        name_thread(&project_threads(&self.project), &self.thread, &id, &title);
+    }
+
     /// Stop the turn. A background request being read is also stopped on the server (so it stops
     /// costing money), which ends the read.
     pub fn cancel(&self) {
@@ -579,7 +717,7 @@ impl Agent {
         let mut th = self.thread.lock().unwrap();
         let th = &mut *th;
         th.ui.push(json!({"type": "user", "text": message}));
-        th.messages.push(user_message(&message, &context));
+        push_user(&mut th.messages, user_text(&message, &context));
         self.run(th, &config, None, message, host, listener)
     }
 
@@ -621,7 +759,7 @@ impl Agent {
             reference: (format!("board:{}", th.id), format!(":{name}")),
             in_flight: &self.in_flight,
         };
-        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint };
+        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint, ask: true };
         let run = run_loop(th, config, &system, &self.cancel, &mut harness, &bg, resume, &mut |ev, _| listener.on_event(ev.to_string()));
         save_thread(&dir, th);
         let out = run?;
@@ -1268,6 +1406,70 @@ mod tests {
 
     fn config(provider: &str, base: String, model: &str) -> ModelConfig {
         ModelConfig { provider: provider.into(), base_url: base, model: model.into(), api_key: "k".into(), vision: true, effort: String::new(), background: false }
+    }
+
+    /// A harness with one tool, which must not be reached by `ask_user`.
+    struct Asking;
+    impl Harness for Asking {
+        fn tool_defs(&self) -> Vec<Value> {
+            vec![]
+        }
+        fn call(&mut self, _id: &str, name: &str, _args: &Value, _emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
+            ToolOutput::ok(format!("ran {name}"), "done")
+        }
+        fn asks_user(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_question_ends_the_turn_and_the_next_message_answers_it() {
+        let (base, seen) = serve_once("200 OK", "text/event-stream", concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"compile\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"q1\",\"name\":\"ask_user\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"question\\\":\\\"USB-C or micro?\\\",\\\"options\\\":[\\\"USB-C\\\",\\\"Micro\\\"]}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":9}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ));
+        let mut th = new_thread();
+        push_user(&mut th.messages, "add a usb port".into());
+        let in_flight: InFlight = Mutex::new(None);
+        let bg = Background { dir: None, title: String::new(), reference: (String::new(), String::new()), in_flight: &in_flight };
+        let mut events = Vec::new();
+        let out = run_loop(&mut th, &config("anthropic", base, "claude-opus-5-5"), "sys", &AtomicBool::new(false), &mut Asking, &bg, None, &mut |ev, _| events.push(ev.clone())).unwrap();
+        // The model was offered the tool, and the loop stopped at the question.
+        assert!(seen.recv().unwrap().contains("\"name\":\"ask_user\""));
+        assert_eq!(out.calls, 2);
+        let question = events.iter().find(|e| e["type"] == "question").unwrap();
+        assert_eq!((question["text"].as_str(), question["options"].clone()), (Some("USB-C or micro?"), json!(["USB-C", "Micro"])));
+        assert!(th.ui.iter().any(|e| e["type"] == "question"));
+        assert_eq!(open_questions(&th.messages), vec!["q1".to_string()]);
+        // The answer joins the other call's result, so every tool call of the reply has one.
+        push_user(&mut th.messages, "USB-C".into());
+        assert!(open_questions(&th.messages).is_empty());
+        assert_eq!(th.messages.len(), 3);
+        let results = th.messages[2]["content"].as_array().unwrap();
+        assert_eq!(results.iter().map(|r| r["tool_use_id"].as_str().unwrap()).collect::<Vec<_>>(), ["t1", "q1"]);
+        assert_eq!(results[1]["content"][0]["text"], "USB-C");
+        // A title the app wrote names the chat in the list and in notifications.
+        let dir = std::env::temp_dir().join(format!("traces-title-{}", std::process::id()));
+        th.ui.push(json!({"type": "user", "text": "add a usb port"}));
+        assert!(untitled(&th).is_none());   // not answered yet
+        th.ui.push(json!({"type": "text", "text": "Added J1."}));
+        assert_eq!(serde_json::from_str::<Value>(&untitled(&th).unwrap()).unwrap()["reply"], "Added J1.");
+        let (id, current) = (th.id.clone(), Mutex::new(th));
+        name_thread(&dir, &current, &id, "USB-C port\n");
+        let mut th = current.into_inner().unwrap();
+        assert!(untitled(&th).is_none());
+        assert_eq!((threads_list(&dir)[0]["title"].as_str(), thread_title(&th).as_str()), (Some("USB-C port"), "USB-C port"));
+        let _ = std::fs::remove_dir_all(&dir);
+        // With nothing asked, a message is a message.
+        push_user(&mut th.messages, "thanks".into());
+        assert_eq!(th.messages[3]["content"][0]["type"], "text");
     }
 
     #[test]

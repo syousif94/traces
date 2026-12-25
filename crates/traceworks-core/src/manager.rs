@@ -96,6 +96,16 @@ impl Manager {
         Some(ui)
     }
 
+    /// The current chat, when it has been answered and has no title yet (see `agent::untitled`).
+    pub fn untitled_thread(&self) -> Option<String> {
+        agent::untitled(&*self.thread.try_lock().ok()?)
+    }
+
+    /// Give the chat `id` a title (blocks while a turn runs).
+    pub fn set_thread_title(&self, id: String, title: String) {
+        agent::name_thread(&self.dir.join("threads"), &self.thread, &id, &title);
+    }
+
     /// Stop the turn. A background request being read is also stopped on the server.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
@@ -157,14 +167,14 @@ impl Manager {
             context.push_str(&format!("\n</manager_state>\n\n<board_notes>\n{notes}"));
             last = "board_notes";
         }
-        th.messages.push(wrap_user(&message, &context, last));
+        agent::push_user(&mut th.messages, wrap_user(&message, &context, last));
         self.run(th, &config, None, message, host, listener)
     }
 }
 
 /// `<app_context>` first, then whatever `context` opened, closed with `last`.
-fn wrap_user(message: &str, context: &str, last: &str) -> Value {
-    json!({"role": "user", "content": [{"type": "text", "text": format!("<app_context>\n{context}\n</{last}>\n\n{message}")}]})
+fn wrap_user(message: &str, context: &str, last: &str) -> String {
+    format!("<app_context>\n{context}\n</{last}>\n\n{message}")
 }
 
 impl Manager {
@@ -430,6 +440,10 @@ impl Harness for ManagerHarness<'_> {
         defs
     }
 
+    fn asks_user(&self) -> bool {
+        true
+    }
+
     fn call(&mut self, id: &str, name: &str, args: &Value, emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
         if !is_manager_tool(name) {
             let (Some(project), Some(engine)) = (self.host.project(), self.host.engine()) else { return ToolOutput::err(NO_BOARD) };
@@ -639,7 +653,7 @@ impl ManagerHarness<'_> {
         // Saved before it runs, so the chat exists if the app quits partway.
         agent::save_thread(&dir, &th);
         let system = agent::system_prompt(&agent::board_notes(&root));
-        let mut harness = BoardHarness { project: &project, host: engine.as_ref(), slug_hint: task.to_string() };
+        let mut harness = BoardHarness { project: &project, host: engine.as_ref(), slug_hint: task.to_string(), ask: false };
         // A worker's step isn't kept for a relaunch: the manager's own step is, and starts it again.
         let bg = Background { dir: None, title: self.title.clone(), reference: self.reference.clone(), in_flight: &mgr.in_flight };
         let run = agent::run_loop(&mut th, &config, &system, &mgr.cancel, &mut harness, &bg, None, &mut |ev, keep| {

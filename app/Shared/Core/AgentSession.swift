@@ -10,7 +10,10 @@ import Observation
 @Observable @MainActor
 final class AgentSession {
     struct Item: Identifiable, Equatable {
-        enum Kind: Equatable { case user, text, thinking, tool, error }
+        enum Kind: Equatable { case user, text, thinking, tool, error
+            /// Something the agent asked with `ask_user`: the turn ended there, and the next message answers it.
+            case question
+        }
         let id: String
         var kind: Kind
         var text: String
@@ -33,6 +36,8 @@ final class AgentSession {
         var proxyStatus = 0
         /// A delegated chat's step: the id of the manager's `delegate` call it belongs under.
         var task: String? = nil
+        /// Questions: answers to pick from.
+        var options: [String] = []
     }
 
     /// What the manager keeps between chats (`Manager.state_json`).
@@ -231,6 +236,7 @@ final class AgentSession {
                 guard let self else { return }
                 self.endThinking()
                 self.running = false
+                self.nameThread()
                 self.refreshChats()
                 self.refreshState()
                 self.document?.refreshGit()
@@ -241,6 +247,27 @@ final class AgentSession {
     }
 
     func cancel() { agent?.cancel(); core?.cancel() }
+
+    /// The agent asked something (`ask_user`) and is waiting: the next message is the answer.
+    var awaitingAnswer: Bool { !running && items.last?.kind == .question }
+
+    /// Names the chat once it has an answer: a few words from the device's own model (`OnDeviceAI`), kept
+    /// with the thread, which the chat list and notifications then go by.
+    private func nameThread() {
+        guard let json = core?.untitledThread() ?? agent?.untitledThread(),
+              let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: String],
+              let id = o["id"], let request = o["request"], let reply = o["reply"] else { return }
+        let (core, agent) = (core, agent)
+        Task { [weak self] in
+            guard let title = await OnDeviceAI.chatTitle(request: request, reply: reply) else { return }
+            // Off the main thread: it waits for a turn that has started meanwhile.
+            await Task.detached {
+                core?.setThreadTitle(id: id, title: title)
+                agent?.setThreadTitle(id: id, title: title)
+            }.value
+            self?.refreshChats()
+        }
+    }
 
     func refreshState() {
         guard let json = core?.stateJson(), let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
@@ -333,6 +360,12 @@ final class AgentSession {
             items.append(Item(id: UUID().uuidString, kind: .text, text: t, usage: pendingUsage))
             pendingUsage = nil
             if task == nil { lastSummary = t }
+        case "question":
+            let options = ev["options"] as? [String] ?? []
+            let text = ev["text"] as? String ?? ""
+            items.append(Item(id: ev["id"] as? String ?? UUID().uuidString, kind: .question, text: text.isEmpty ? "What would you like?" : text,
+                              usage: pendingUsage, options: options))
+            pendingUsage = nil
         case "tool_start":
             let id = ev["id"] as? String ?? UUID().uuidString
             items.append(Item(id: id, kind: .tool, text: "", name: ev["name"] as? String ?? "", args: ev["args"] as? String ?? "", running: live,

@@ -125,7 +125,10 @@ extension SettingsView {
 extension SettingsView {
     /// The providers' cards, in list order.
     static let providers = [
-        ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model on one bill, no API keys", look: .house, note: "Powered by Intelligram"),
+        ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model, no API keys", look: .house, note: "Powered by Intelligram",
+                         points: [.init(symbol: "heart.fill", text: "Supports Traces' development"),
+                                  .init(symbol: "creditcard.fill", text: "One bill for all models"),
+                                  .init(symbol: "arrow.triangle.2.circlepath", text: "Replies come through Intelligram, so they are never interrupted and no message is lost")]),
         ProviderCardInfo(id: "openrouter", title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
         ProviderCardInfo(id: "anthropic", title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
         ProviderCardInfo(id: "openai-api", title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),

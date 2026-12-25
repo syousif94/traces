@@ -130,75 +130,24 @@ struct AgentPanel: View {
         return when + (c.cost.map { " · " + Usage.dollars($0) } ?? "")
     }
 
-    /// Provider and model, in the message box (as Nurby's composer has it).
-    private var modelMenu: some View {
-        Menu {
-            if session.provider == "anthropic" {
-                Section("Claude model") {
-                    ForEach(Price.claudeModels, id: \.id) { m in
-                        Button { session.setModel(m.id) } label: {
-                            if session.model == m.id { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
-                            if let p = Price.claude(m.id) { Text(p.label) }
-                        }
-                    }
-                }
-            } else if session.provider == "openai-api" {
-                Section("OpenAI model") {
-                    ForEach(AppSettings.shared.openAIModels.prefix(8)) { m in
-                        Button { session.setModel(m.id) } label: {
-                            if session.model == m.id { Label(m.name, systemImage: "checkmark") } else { Text(m.name) }
-                        }
-                    }
-                }
-            } else if session.provider == "aiproxy" {
-                let settings = AppSettings.shared
-                let ids = settings.aiProxyModels.map(\.id)
-                let quick = ([session.model] + (AIProxy.shared.isTest ? [AIProxy.echoModel] : []) + settings.recentOpenRouterModels
-                             + OpenRouter.suggested(settings.aiProxyModels)).filter { !$0.isEmpty && (ids.isEmpty || ids.contains($0)) }
-                Section(AIProxy.shared.isTest ? "Traces AI (Test server)" : "Traces AI") {
-                    ForEach(quick.indices.filter { quick.firstIndex(of: quick[$0]) == $0 }.map { quick[$0] }, id: \.self) { aiProxyButton($0) }
-                }
-            } else {
-                let settings = AppSettings.shared
-                let recent = settings.recentOpenRouterModels
-                let suggested = OpenRouter.suggested(settings.openRouterModels).filter { !recent.contains($0) }
-                if !recent.isEmpty { Section("Recent") { ForEach(recent, id: \.self) { openRouterButton($0) } } }
-                if !suggested.isEmpty { Section("Suggested") { ForEach(suggested, id: \.self) { openRouterButton($0) } } }
-            }
-            Divider()
-            Picker("Provider", selection: Binding(get: { session.provider }, set: { session.setProvider($0) })) {
-Text("Traces AI").tag("aiproxy")
-                Text("OpenRouter").tag("openrouter")
-                Text("Anthropic").tag("anthropic")
-                Text("OpenAI").tag("openai-api")
-            }
-            .pickerStyle(.menu)
-            if let openSettings { Button("All models…", systemImage: "list.bullet", action: openSettings) }
-        } label: {
-            HStack(spacing: 4) {
-                if session.provider == "aiproxy", AIProxy.shared.isTest { AIProxyTestBadge() }
-                Text(session.modelLabel).lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .font(.footnote.weight(.medium)).foregroundStyle(.primary)
-            .padding(.horizontal, 12).frame(height: 32)
-            .background(.primary.opacity(0.08), in: .capsule)
+    /// The model the agent runs on, in the message box; a tap opens Settings, where the provider and model
+    /// are chosen.
+    @ViewBuilder private var modelMenu: some View {
+        let label = HStack(spacing: 4) {
+            if session.provider == "aiproxy", AIProxy.shared.isTest { AIProxyTestBadge() }
+            Text(session.modelLabel).lineLimit(1)
+            if openSettings != nil { Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)) }
         }
-        .menuStyle(.button).buttonStyle(.plain).fixedSize()
-        .accessibilityLabel("Model")
-        .task { await AppSettings.shared.loadOpenRouterModels() }
-        .task(id: session.provider) {
-            if session.provider == "aiproxy" { await AppSettings.shared.loadAIProxyModels() }
-            if session.provider == "openai-api" { await AppSettings.shared.loadOpenAIModels() }
-        }
-    }
-
-    private func aiProxyButton(_ id: String) -> some View {
-        let settings = AppSettings.shared
-        let name = id == AIProxy.echoModel ? "Echo (test, free)" : settings.openRouterName(id)
-        return Button { session.setModel(id) } label: {
-            if session.model == id { Label(name, systemImage: "checkmark") } else { Text(name) }
-            if let p = settings.aiProxyInfo(id)?.price { Text(p.label) }
+        .font(.footnote.weight(.medium)).foregroundStyle(.primary)
+        .padding(.horizontal, 12).frame(height: 32)
+        .background(.primary.opacity(0.08), in: .capsule)
+        .contentShape(.capsule)
+        if let openSettings {
+            Button(action: openSettings) { label }
+                .buttonStyle(.plain).fixedSize()
+                .accessibilityLabel("Model").accessibilityValue(session.modelLabel).accessibilityHint("Opens Settings")
+        } else {
+            label.fixedSize().accessibilityLabel("Model").accessibilityValue(session.modelLabel)
         }
     }
 
@@ -225,14 +174,6 @@ Text("Traces AI").tag("aiproxy")
     }
 
     private var hasKey: Bool { AppSettings.shared.hasKey(session.provider) }
-
-    private func openRouterButton(_ id: String) -> some View {
-        let settings = AppSettings.shared
-        return Button { session.setModel(id) } label: {
-            if session.model == id { Label(settings.openRouterName(id), systemImage: "checkmark") } else { Text(settings.openRouterName(id)) }
-            if let p = settings.openRouterInfo(id)?.price { Text(p.label) }
-        }
-    }
 
     @ViewBuilder private var emptyState: some View {
         if !hasKey {
@@ -352,7 +293,39 @@ Text("Traces AI").tag("aiproxy")
             thinkingRow(i)
         case .tool:
             toolRow(i)
+        case .question:
+            questionRow(i)
         }
+    }
+
+    /// Something the agent asked: the question on a card, with its answers as buttons while it is the one being
+    /// waited on (typing in the message box answers it too). As in Nurby.
+    private func questionRow(_ i: AgentSession.Item) -> some View {
+        let current = session.awaitingAnswer && session.items.last?.id == i.id
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Question", systemImage: "questionmark.bubble.fill")
+                .font(.caption.weight(.semibold)).foregroundStyle(palette.accent)
+            Text(.init(i.text)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+            if current {
+                ForEach(i.options, id: \.self) { option in
+                    Button { session.send(option) } label: {
+                        Text(option).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12).padding(.vertical, 9)
+                            .background(palette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text(i.options.isEmpty ? "Type your answer below." : "Or type your own answer below.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let u = i.usage { usageLine(u) }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contextMenu { copyButton(i.text) }
     }
 
     /// A tool call, as in Nurby: one quiet line (the call, then how it went and what the step cost)
@@ -531,7 +504,7 @@ Text("Traces AI").tag("aiproxy")
         // One layout that changes, so the field keeps its focus when the keyboard makes the panel short.
         let layout = tight ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
         return layout {
-            TextField(speech.listening ? "Listening…" : (doc.pendingChange != nil ? "Ask for a follow-up…" : "Ask or hold to talk…"), text: Binding(get: { session.draft }, set: { session.draft = $0 }), axis: .vertical)
+            TextField(speech.listening ? "Listening…" : session.awaitingAnswer ? "Answer the question…" : (doc.pendingChange != nil ? "Ask for a follow-up…" : "Ask or hold to talk…"), text: Binding(get: { session.draft }, set: { session.draft = $0 }), axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...(tight ? 2 : 5))
                 .padding(.horizontal, 10).padding(.top, tight ? 0 : 6)
                 .onSubmit { session.send() }
