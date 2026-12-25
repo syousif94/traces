@@ -1,12 +1,12 @@
 {
   "version": "0.1.0",
-  "build": "202612251854",
-  "tag": "v0.1.0-202612251854",
-  "date": "2026-12-25T18:57:14Z",
+  "build": "202612252232",
+  "tag": "v0.1.0-202612252232",
+  "date": "2026-12-25T22:35:38Z",
   "repo": "syousif94/traces",
-  "dmg": "https://github.com/syousif94/traces/releases/download/v0.1.0-202612251854/Traces.dmg",
-  "zip": "https://github.com/syousif94/traces/releases/download/v0.1.0-202612251854/Traces.zip",
-  "dmgSize": 16524482,
+  "dmg": "https://github.com/syousif94/traces/releases/download/v0.1.0-202612252232/Traces.dmg",
+  "zip": "https://github.com/syousif94/traces/releases/download/v0.1.0-202612252232/Traces.zip",
+  "dmgSize": 16543127,
   "minimumSystemVersion": "26.0",
   "notarized": true
 }
