@@ -131,8 +131,9 @@ extension SettingsView {
     /// The providers' cards, in list order.
     static let providers = [
         ProviderCardInfo(id: "aiproxy", title: "Traces AI", tagline: "Every model, no API keys", look: .house, note: "Powered by Intelligram",
-                         points: ["Supports Traces' development", "One bill for all models",
-                                  "Replies come through Intelligram, so they are never interrupted and no message is lost"]),
+                         points: ["Choose Traces AI to support Traces' development.",
+                                  "Intelligram provides a single bill for every model across multiple apps. Log in with your email.",
+                                  "Intelligram proxies your AI requests, so you get detailed logs and requests can complete in the background, unlike all the other API providers."]),
         ProviderCardInfo(id: "openrouter", title: "OpenRouter", tagline: "Any tool-calling model, on your own key", look: .routes),
         ProviderCardInfo(id: "anthropic", title: "Anthropic", tagline: "Claude, straight from Anthropic", look: .clay),
         ProviderCardInfo(id: "openai-api", title: "OpenAI", tagline: "GPT models, straight from OpenAI", look: .bloom),
