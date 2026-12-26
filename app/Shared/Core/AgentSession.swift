@@ -139,7 +139,7 @@ final class AgentSession {
         if isManager { settings.setManagerModel(id, provider: provider); return }
         switch provider {
         case "openrouter": settings.openRouterModel = id
-        case "aiproxy": settings.aiProxyModel = id
+        case "aiproxy": settings.pickAIProxyModel(id)
         case "openai-api": settings.openAIModel = id
         default: settings.anthropicModel = id
         }

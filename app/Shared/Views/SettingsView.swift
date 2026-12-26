@@ -496,14 +496,18 @@ struct OpenRouterModelList: View {
 
     private func choose(_ id: String) {
         if manager { settings.setManagerModel(id, provider: provider) }
-        else if aiProxy { settings.aiProxyModel = id } else { settings.openRouterModel = id }
+        else if aiProxy { settings.pickAIProxyModel(id) } else { settings.openRouterModel = id }
     }
 
     private var filtered: [OpenRouter.Model] {
         let q = search.trimmingCharacters(in: .whitespaces)
         let list = q.isEmpty ? models
             : models.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
-        return list.filter { $0.id == selected } + list.filter { $0.id != selected }
+        // The one in use, then (Traces AI) the server's recommended models in its order, then the rest.
+        let first = [selected] + (aiProxy ? settings.aiProxyRecommended : [])
+        return first.compactMap { id in list.first { $0.id == id } }.reduce(into: [OpenRouter.Model]()) { out, m in
+            if !out.contains(where: { $0.id == m.id }) { out.append(m) }
+        } + list.filter { !first.contains($0.id) }
     }
 }
 

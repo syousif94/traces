@@ -43,6 +43,30 @@ final class AIProxy {
     /// The OpenRouter base URL for this server: the signed-in one, else `{host}/api/v1`.
     var baseURL: String { account?.baseUrl ?? "\(host)/api/v1" }
 
+    /// `GET {base_url}/apps/traces/models` (no key): the agent models the server's admin recommends, in their
+    /// order. The first one the server lists is the default for anyone who hasn't chosen a model; an empty
+    /// list leaves the choice to the app. The last answer is kept per server for when it can't be reached.
+    private(set) var recommended: [String] = []
+    private var recommendedAsked: (server: Server, at: Date)?
+
+    func loadRecommended() async {
+        let asked = server
+        recommended = d.stringArray(forKey: "aiProxyRecommended.\(asked.rawValue)") ?? []
+        // The server's answer may be a minute old anyway: don't ask on every view that loads the models.
+        if let last = recommendedAsked, last.server == asked, Date().timeIntervalSince(last.at) < 60 { return }
+        guard let url = URL(string: "\(host)/api/v1/apps/traces/models"),
+              let (data, resp) = try? await URLSession.shared.data(from: url), (resp as? HTTPURLResponse)?.statusCode == 200,
+              let list = Self.parseRecommended(data) else { return }
+        recommendedAsked = (asked, Date())
+        d.set(list, forKey: "aiProxyRecommended.\(asked.rawValue)")
+        if asked == server { recommended = list }
+    }
+
+    nonisolated static func parseRecommended(_ data: Data) -> [String]? {
+        struct Body: Decodable { struct D: Decodable { let models: [String: [String]] }; let data: D }
+        return (try? JSONDecoder().decode(Body.self, from: data)).map { $0.data.models["agent"] ?? [] }
+    }
+
     /// Free, upstream-free test model on the Test server: replies with the last user message.
     static let echoModel = "aiproxy/echo"
 

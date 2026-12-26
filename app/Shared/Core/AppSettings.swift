@@ -22,6 +22,17 @@ final class AppSettings {
     private(set) var openAIModels: [OpenRouter.Model] = []
     private(set) var openAIError: String?
     var aiProxyModel: String { didSet { d.set(aiProxyModel, forKey: "aiProxyModel") } }
+    /// Whether Intelligram's model is one the user chose, rather than the default. Until they choose, it
+    /// follows the server's recommended default (`AIProxy.recommended`).
+    private var aiProxyModelPicked: Bool {
+        get { d.bool(forKey: "aiProxyModelPicked") }
+        set { d.set(newValue, forKey: "aiProxyModelPicked") }
+    }
+    /// The user's own choice of Intelligram model.
+    func pickAIProxyModel(_ id: String) {
+        aiProxyModelPicked = true
+        aiProxyModel = id
+    }
     /// The provider new boards start on (the home screen's agent): the one last picked in any board,
     /// Traces AI until then.
     var provider: String { didSet { d.set(provider, forKey: "provider") } }
@@ -124,9 +135,20 @@ final class AppSettings {
             proxyModels = list
             proxyModelsBase = base
         }
+        await proxy.loadRecommended()
+        let recommended = aiProxyRecommended.first
         if aiProxyModel.isEmpty || (aiProxyModel == AIProxy.echoModel && !proxy.isTest) {
-            aiProxyModel = openRouterModel.isEmpty ? OpenRouter.suggested(aiProxyModels).first ?? "" : openRouterModel
+            aiProxyModelPicked = false
+            aiProxyModel = recommended ?? (openRouterModel.isEmpty ? OpenRouter.suggested(aiProxyModels).first ?? "" : openRouterModel)
+        } else if !aiProxyModelPicked, let recommended, recommended != aiProxyModel {
+            aiProxyModel = recommended
         }
+    }
+
+    /// The server's recommended models that it lists, in the admin's order.
+    var aiProxyRecommended: [String] {
+        let list = aiProxyModels
+        return AIProxy.shared.recommended.filter { id in list.contains { $0.id == id } }
     }
 
     /// Switching Live / Test: the other server's list, and no echo model on Live.
@@ -209,7 +231,7 @@ final class AppSettings {
             return Array(seen.prefix(6))
         }
         if hasKey("aiproxy") {
-            let ids = some([aiProxyModel] + OpenRouter.suggested(aiProxyModels) + recentOpenRouterModels.filter { id in aiProxyModels.contains { $0.id == id } })
+            let ids = some([aiProxyModel] + aiProxyRecommended + OpenRouter.suggested(aiProxyModels) + recentOpenRouterModels.filter { id in aiProxyModels.contains { $0.id == id } })
             out += ids.map { WorkerModel(id: "aiproxy:\($0)", name: "\(openRouterName($0)) (Traces AI)", price: aiProxyInfo($0)?.price, vision: aiProxyInfo($0)?.acceptsImages ?? true) }
         }
         if hasKey("openrouter") {
