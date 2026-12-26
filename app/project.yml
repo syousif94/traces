@@ -61,7 +61,8 @@ targets:
         DEVELOPMENT_TEAM: 5E7D5R7C83
         # Push: AI Proxy says when a reply that finished while the app was away is ready.
         CODE_SIGN_ENTITLEMENTS: iOS/Traces.entitlements
-        # The rest of Info.plist is generated; this file only adds the remote-notification background mode.
+        # The rest of Info.plist is generated; this file only adds the remote-notification background mode
+        # and the traces:// URL scheme (the sign-in email's "Open Traces" button).
         INFOPLIST_FILE: iOS/Info.plist
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
@@ -84,4 +85,6 @@ targets:
         # Empty on purpose: without a file of its own, SelfStore signs the Mac app with the iOS target's
         # entitlements (same Traces.app wrapper name), and aps-environment without a profile stops it launching.
         CODE_SIGN_ENTITLEMENTS: Mac/Traces.entitlements
+        # The rest of Info.plist is generated; this file only adds the traces:// URL scheme.
+        INFOPLIST_FILE: Mac/Info.plist
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools

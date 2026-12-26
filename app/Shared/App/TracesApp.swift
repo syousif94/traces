@@ -59,6 +59,10 @@ struct ProjectWindow: View {
         .alert("Couldn't open project", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
         .onAppear(perform: load)
         .onDisappear(perform: close)
+        // "Open Traces" in the sign-in email (traces://signin?code=…): the code goes on the clipboard for the
+        // sign-in page. A window that is open takes the link, so it doesn't open another.
+        .handlesExternalEvents(preferring: ["traces://"], allowing: ["traces://"])
+        .onOpenURL { AIProxy.receiveSignInCode($0) }
         .onChange(of: active) { _, on in
             guard on else { return }
             if let doc { AppRouter.shared.front(doc) } else { offer() }
@@ -181,6 +185,9 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { AppRouter.shared.resumePending() }
         }
+        // "Open Traces" in the sign-in email (traces://signin?code=…): the code goes on the clipboard for the
+        // sign-in sheet.
+        .onOpenURL { AIProxy.receiveSignInCode($0) }
     }
 
     private var start: some View {

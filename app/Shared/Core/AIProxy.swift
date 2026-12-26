@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 import AuthenticationServices
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Intelligram: pay-as-you-go models without your own key (intelligram/docs/APP_INTEGRATION.md). Signing in
 /// by email in the browser gives a key; the agent then runs as the OpenRouter provider on the proxy's
@@ -96,6 +101,29 @@ final class AIProxy {
         statusError = nil
         let json = a.flatMap { try? JSONEncoder().encode(Stored(key: $0.key, email: $0.email, base_url: $0.baseUrl)) }
         Keychain.set(json.flatMap { String(data: $0, encoding: .utf8) } ?? "", for: keychainAccount)
+    }
+
+    /// The code in `traces://signin?code=123456`, which the "Open Traces" button of the sign-in email opens.
+    /// Nil for anything else (the key callback is `traces://aiproxy`, checked in the core).
+    nonisolated static func signInCode(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == "traces", url.host()?.lowercased() == "signin",
+              let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "code" })?.value,
+              code.count == 6, code.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return code
+    }
+
+    /// The email's button brought Traces forward with the code. The sign-in page that asked for it is still
+    /// open and is the browser's, so the code can't be typed there from here: it goes on the clipboard to paste.
+    @discardableResult
+    static func receiveSignInCode(_ url: URL) -> Bool {
+        guard let code = signInCode(url) else { return false }
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code, forType: .string)
+        #else
+        UIPasteboard.general.string = code
+        #endif
+        return true
     }
 
     /// Opens `{host}/connect` in the system browser sheet and keeps the key it returns.
