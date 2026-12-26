@@ -10,7 +10,10 @@ struct SettingsView: View {
     @State private var pickingModel: ProviderRef?
     @State private var configuring: ProviderRef?
     @State private var pickedSignedOut = false
+    @State private var signingIn = false
+    @State private var signInError: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.webAuthenticationSession) private var webAuth
 
     init(doc: DocumentModel?) { self.doc = doc }
 
@@ -22,11 +25,17 @@ struct SettingsView: View {
                                   model: modelName, prompt: prompt, use: use,
                                   // Traces AI lists its models before anyone signs in.
                                   pickModel: { id in if hasKey(id) || id == "aiproxy" { pickingModel = ProviderRef(id: id) } else { configuring = ProviderRef(id: id) } },
-                                  settings: { id in configuring = ProviderRef(id: id) })
+                                  settings: { id in configuring = ProviderRef(id: id) },
+                                  // Signed out, Traces AI's card has Sign In where the gear is: straight to the browser.
+                                  needsSignIn: { id in id == "aiproxy" && proxy.account == nil },
+                                  signIn: { _ in signIn() }, signingIn: signingIn)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 } header: { Text("Agent") } footer: {
                     Text("The agent runs on the one with the blue ring: tap a card to use it. Each keeps its own model and key.")
+                }
+                if let e = signInError {
+                    Section { Label("Couldn't sign in: \(e)", systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.red) }
                 }
                 if AppSettings.managerAvailable { managerSection }
                 if let doc {
@@ -57,7 +66,7 @@ struct SettingsView: View {
             .task(id: proxy.server) { await proxy.refreshStatus() }
             .task { await settings.loadAIProxyModels() }   // the model names on the cards
             // A Traces AI model picked while signed out: on to the sign-in.
-            .sheet(item: $pickingModel, onDismiss: { if pickedSignedOut { pickedSignedOut = false; configuring = ProviderRef(id: "aiproxy") } }) { p in
+            .sheet(item: $pickingModel, onDismiss: { if pickedSignedOut { pickedSignedOut = false; signIn() } }) { p in
                 ModelPickerSheet(provider: p.id) { if p.id == "aiproxy", !hasKey(p.id) { pickedSignedOut = true } }
             }
             .sheet(item: $configuring) { ProviderSettingsSheet(provider: $0.id) }
@@ -66,6 +75,30 @@ struct SettingsView: View {
         // The Settings window takes its content's smallest size and can be dragged taller.
         .frame(width: 580).frame(minHeight: 700, maxHeight: 1200)
         #endif
+    }
+}
+
+extension SettingsView {
+    /// Opens Traces AI's sign-in in the system's browser (an `ASWebAuthenticationSession` on the shared browser
+    /// session: Safari's sheet on iPhone and iPad, the default browser on the Mac), so the browser's saved
+    /// email addresses and cards fill in as usual.
+    func signIn() {
+        guard !signingIn else { return }
+        signingIn = true
+        signInError = nil
+        let webAuth = webAuth
+        Task {
+            defer { signingIn = false }
+            do {
+                try await proxy.signIn { url in
+                    try await webAuth.authenticate(using: url, callback: .customScheme("traces"),
+                                                   preferredBrowserSession: .shared, additionalHeaderFields: [:])
+                }
+                await settings.loadAIProxyModels()
+            } catch {
+                signInError = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -263,28 +296,22 @@ struct ModelPickerSheet: View {
                     }
                     .buttonStyle(.plain)
                 }
-            } footer: {
-                Text(openAI ? "OpenAI's list has no prices, so chats on these models show tokens, not dollars. Another model id can be typed in this provider's settings."
-                            : "Prices are dollars per million input / output tokens, at Anthropic's list rates. Another model id can be typed in this provider's settings.")
             }
         }
-        .searchable(text: $search, prompt: "Search models")
+        .safeAreaInset(edge: .bottom, spacing: 0) { FloatingSearch(text: $search, prompt: "Search models") }
         .navigationTitle(openAI ? "OpenAI model" : "Anthropic model")
         .task { if openAI { await settings.loadOpenAIModels() } }
     }
 }
 
 /// One provider's settings: its API key (Keychain) and what else is its own, or for Traces AI the
-/// sign-in and account.
+/// account (signing in is on its card).
 struct ProviderSettingsSheet: View {
     let provider: String
     @Bindable var settings = AppSettings.shared
     @Bindable var proxy = AIProxy.shared
     @State private var showManage = false
-    @State private var signingIn = false
-    @State private var signInError: String?
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.webAuthenticationSession) private var webAuth
 
     private var title: String { SettingsView.providers.first { $0.id == provider }?.title ?? provider }
 
@@ -342,6 +369,8 @@ struct ProviderSettingsSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { if provider == "aiproxy" { await proxy.refreshStatus() } }
             .task(id: settings.openRouterKey) { if provider == "openrouter" { await loadOpenRouterBalance() } }
+            // Signed out (here, or the key was revoked): back to the card, which has Sign In.
+            .onChange(of: proxy.account == nil) { _, out in if out, provider == "aiproxy" { dismiss() } }
             .sheet(isPresented: $showManage) { ManageAccountSheet() }
         }
         #if os(macOS)
@@ -370,8 +399,7 @@ struct ProviderSettingsSheet: View {
         }
     }
 
-    /// Traces AI: what it is and Sign in, or the account with today's spend against the limit, Manage
-    /// account and Sign out.
+    /// Traces AI's account: today's spend against the limit, Manage account and Sign out.
     @ViewBuilder var aiProxySection: some View {
         Section {
             HStack(spacing: 12) {
@@ -410,49 +438,11 @@ struct ProviderSettingsSheet: View {
                         .buttonStyle(.borderless)
                 }
                 .padding(.vertical, 2)
-            } else {
-                VStack(alignment: .leading, spacing: 9) {
-                    AIProxyPerk(symbol: "square.stack.3d.up.fill", text: "Claude, GPT, Gemini and the rest, on one bill")
-                    AIProxyPerk(symbol: "creditcard.fill", text: "Pay for what you use, up to a daily limit you set")
-                    AIProxyPerk(symbol: "bell.badge.fill", text: "Keeps working when you leave, and tells you when it is done")
-                    AIProxyPerk(symbol: "globe", text: "Searches the web")
-                }
-                .padding(.vertical, 4)
-                Button(action: signIn) {
-                    HStack(spacing: 8) {
-                        if signingIn { ProgressView().controlSize(.small) } else { Image(systemName: "envelope.fill") }
-                        Text("Sign in with email").fontWeight(.semibold)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large).tint(Theme.accent)
-                .disabled(signingIn)
-                if let e = signInError { Text(e).font(.footnote).foregroundStyle(.red) }
             }
         } footer: {
-            Text(proxy.account == nil
-                 ? "Sign in by email and add a card; you're billed daily for what the agent uses. The key is stored in the Keychain."
-                 : "Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
+            Text("Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
         }
         .task { await settings.loadAIProxyModels() }
-    }
-
-    func signIn() {
-        signingIn = true
-        signInError = nil
-        let webAuth = webAuth
-        Task {
-            defer { signingIn = false }
-            do {
-                try await proxy.signIn { url in
-                    try await webAuth.authenticate(using: url, callback: .customScheme("traces"),
-                                                   preferredBrowserSession: .shared, additionalHeaderFields: [:])
-                }
-                await settings.loadAIProxyModels()
-            } catch {
-                signInError = error.localizedDescription
-            }
-        }
     }
 }
 
@@ -495,14 +485,9 @@ struct OpenRouterModelList: View {
                 .buttonStyle(.plain)
             }
         }
-        .searchable(text: $search, prompt: "Search models")
+        .safeAreaInset(edge: .bottom, spacing: 0) { FloatingSearch(text: $search, prompt: "Search models") }
         .navigationTitle(manager ? "Manager's model" : aiProxy ? "Traces AI model" : "OpenRouter model")
         .task { if aiProxy { await settings.loadAIProxyModels() } else { await settings.loadOpenRouterModels() } }
-        .safeAreaInset(edge: .bottom) {
-            Text("Only models that can call tools are listed. Prices are dollars per million input / output tokens; \(Image(systemName: "eye")) reads images.")
-                .font(.caption).foregroundStyle(.secondary).padding(8).frame(maxWidth: .infinity)
-                .background(.bar)
-        }
     }
 
     private var models: [OpenRouter.Model] { aiProxy ? settings.aiProxyModels : settings.openRouterModels }

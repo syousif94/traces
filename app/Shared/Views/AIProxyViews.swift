@@ -11,20 +11,7 @@ struct AIProxyTestBadge: View {
     }
 }
 
-/// (These two views are in Nurby's SettingsView too; keep the two in step.)
-/// One thing Traces AI gives you, in the signed-out card.
-struct AIProxyPerk: View {
-    let symbol: String
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).font(.footnote).foregroundStyle(Theme.accent).frame(width: 20)
-            Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
+/// (This view is in Nurby's SettingsView too; keep the two in step.)
 /// Today's spend, with a bar against the daily limit when there is one (orange from 90%).
 struct AIProxySpendMeter: View {
     let spent: Double

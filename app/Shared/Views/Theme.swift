@@ -231,3 +231,58 @@ extension View {
             .presentationBackground(palette.canvas)
     }
 }
+
+/// A round glass search button floating at the bottom of a list; a tap opens it into a glass search field.
+/// (Same view in Traces' and Nurby's Theme.swift; keep the two in step.)
+struct FloatingSearch: View {
+    @Binding var text: String
+    var prompt = "Search"
+    @State private var open = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.body.weight(.medium))
+                .foregroundStyle(open ? Color.secondary : Color.primary)
+                .frame(width: open ? nil : 48, height: 48)
+            if open {
+                TextField(prompt, text: $text)
+                    .textFieldStyle(.plain)
+                    .focused($focused)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    #endif
+                    .onSubmit { focused = false }
+                    .transition(.opacity)
+                Button { text = ""; set(false) } label: {
+                    Image(systemName: "xmark.circle.fill").font(.body).foregroundStyle(.secondary)
+                        .frame(width: 32, height: 48).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close search")
+                .transition(.opacity)
+            }
+        }
+        .padding(.leading, open ? 16 : 0).padding(.trailing, open ? 8 : 0)
+        .frame(maxWidth: open ? 520 : nil)
+        .frame(height: 48)
+        .contentShape(.capsule)
+        .onTapGesture { if !open { set(true) } }
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityElement(children: open ? .contain : .ignore)
+        .accessibilityLabel(open ? "" : prompt)
+        .accessibilityAddTraits(open ? [] : .isButton)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, 16).padding(.bottom, 12)
+        // Left empty, the field folds back into the button.
+        .onChange(of: focused) { _, on in if !on, open, text.isEmpty { set(false) } }
+    }
+
+    private func set(_ on: Bool) {
+        withAnimation(.snappy(duration: 0.3)) { open = on }
+        focused = on
+    }
+}
