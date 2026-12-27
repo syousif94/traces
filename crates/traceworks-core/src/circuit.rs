@@ -93,11 +93,28 @@ pub fn query(cj: &Value, selector: &str) -> Value {
                     "y": pos.as_ref().map(|p| round(p.y)),
                     "rotation": pos.as_ref().map(|p| p.rotation),
                     "layer": pos.as_ref().map(|p| p.layer.clone()),
+                    "board": board_name_of(cj, s),
                 })
             })
             .collect();
         let board = els.iter().find(|e| ty(e) == "pcb_board").cloned().unwrap_or(Value::Null);
-        return json!({"summary": summary(cj), "board": {"width": board["width"], "height": board["height"], "center": board["center"]}, "components": comps});
+        let mut out = json!({"summary": summary(cj), "board": {"width": board["width"], "height": board["height"], "center": board["center"]}, "components": comps});
+        // Several boards (a panel, a board mounted on another): the engine names each one.
+        let boards: Vec<Value> = els
+            .iter()
+            .filter(|e| ty(e) == "pcb_board")
+            .map(|b| {
+                let carrier = b["carrier_pcb_board_id"].as_str().and_then(|id| find_by(cj, "pcb_board", "pcb_board_id", id)).map(|c| c["board_name"].clone());
+                json!({
+                    "name": b["board_name"], "width": b["width"], "height": b["height"], "center": b["center"],
+                    "mounted_on": carrier, "board_to_board_distance": b["board_to_board_distance"], "mount_orientation": b["mount_orientation"],
+                })
+            })
+            .collect();
+        if boards.len() > 1 {
+            out["boards"] = Value::Array(boards);
+        }
+        return out;
     }
     if let Some(name) = sel.strip_prefix('.') {
         let name = name.split_whitespace().next().unwrap_or(name);
@@ -145,6 +162,16 @@ pub fn query(cj: &Value, selector: &str) -> Value {
     }
     let matches: Vec<&Value> = els.iter().filter(|e| ty(e) == sel).take(60).collect();
     json!({"type": sel, "count": els.iter().filter(|e| ty(e) == sel).count(), "elements": matches})
+}
+
+/// The name of the board a part is on, when the circuit has several (the engine links them).
+fn board_name_of(cj: &Value, source_component: &Value) -> Value {
+    let sid = source_component["source_component_id"].as_str().unwrap_or("");
+    find_by(cj, "pcb_component", "source_component_id", sid)
+        .and_then(|p| p["pcb_board_id"].as_str())
+        .and_then(|id| find_by(cj, "pcb_board", "pcb_board_id", id))
+        .map(|b| b["board_name"].clone())
+        .unwrap_or(Value::Null)
 }
 
 fn round(v: f64) -> f64 {

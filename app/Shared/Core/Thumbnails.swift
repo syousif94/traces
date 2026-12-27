@@ -121,18 +121,22 @@ enum Thumbnails {
             n.position = p
             return n
         }
-        let c = m.boardCenter
-        let th = CGFloat(m.boardThickness)
-        let top = th / 2
-        func at(_ p: CGPoint, _ y: CGFloat) -> SCNVector3 { vec(p.x - c.x, y, -(p.y - c.y)) }
-        root.addChildNode(box(m.boardSize.width, th, m.boardSize.height, material(0x2B3A33), at: vec(0, 0, 0), chamfer: 0.4))
+        let all = m.pcbBounds
+        let c = CGPoint(x: all.midX, y: all.midY)
+        let mid = CGFloat(m.stackHeight.lowerBound + m.stackHeight.upperBound) / 2
+        func at(_ p: CGPoint, _ y: CGFloat) -> SCNVector3 { vec(p.x - c.x, y - mid, -(p.y - c.y)) }
+        /// Height of the middle of a slab `h` mm thick on that side of a board.
+        func y(_ board: Int, _ layer: CircuitModel.Layer, _ h: CGFloat) -> CGFloat { CGFloat(m.boards[min(board, m.boards.count - 1)].surface(layer, height: Double(h))) }
+        for b in m.boards {
+            root.addChildNode(box(b.size.width, CGFloat(b.thickness), b.size.height, material(b.isMounted ? 0x36493F : 0x2B3A33), at: at(b.center, CGFloat(b.lift)), chamfer: 0.4))
+        }
         let copper = material(0xD08770, metal: true), copperB = material(0x81A1C1, metal: true), padMat = material(0xE5C07B, metal: true)
         for s in m.traces {
             let dx = s.b.x - s.a.x, dy = s.b.y - s.a.y
             let len = (dx * dx + dy * dy).squareRoot()
             guard len > 0.001 else { continue }
-            let mid = CGPoint(x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2)
-            let n = box(len, 0.035, s.width, s.layer == .top ? copper : copperB, at: at(mid, s.layer == .top ? top + 0.02 : -top - 0.02))
+            let half = CGPoint(x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2)
+            let n = box(len, 0.035, s.width, s.layer == .top ? copper : copperB, at: at(half, y(s.board, s.layer, 0.04)))
             n.eulerAngles = vec(0, atan2(dy, dx), 0)
             root.addChildNode(n)
         }
@@ -143,7 +147,7 @@ enum Thumbnails {
             case .circle(let r): size = CGSize(width: r * 2, height: r * 2)
             case .polygon: continue
             }
-            root.addChildNode(box(size.width, 0.04, size.height, padMat, at: at(p.center, p.layer == .top ? top + 0.025 : -top - 0.025)))
+            root.addChildNode(box(size.width, 0.04, size.height, padMat, at: at(p.center, y(p.board, p.layer, 0.05))))
         }
         for comp in m.components {
             let h = CGFloat(comp.height3D)
@@ -151,8 +155,7 @@ enum Thumbnails {
             let w = chip ? max(comp.size.width * 0.42, comp.size.width - 1.4) : comp.size.width * 0.55
             let d = chip ? max(comp.size.height * 0.42, comp.size.height - 1.4) : comp.size.height * 0.55
             let color: UInt32 = comp.ftype == "simple_led" ? (comp.value?.contains("blue") == true ? 0x81A1C1 : 0xA3BE8C) : chip ? 0x2E3440 : 0xD8C9A8
-            let y = comp.layer == .top ? top + h / 2 : -top - h / 2
-            let n = box(max(w, 0.3), max(h, 0.2), max(d, 0.3), material(color), at: at(comp.center, y), chamfer: 0.1)
+            let n = box(max(w, 0.3), max(h, 0.2), max(d, 0.3), material(color), at: at(comp.center, y(comp.board, comp.layer, h)), chamfer: 0.1)
             n.eulerAngles = vec(0, CGFloat(comp.rotation * .pi / 180), 0)
             root.addChildNode(n)
         }
@@ -161,7 +164,7 @@ enum Thumbnails {
         let camera = SCNNode()
         camera.camera = SCNCamera()
         camera.camera?.fieldOfView = 30
-        let span = max(m.boardSize.width, m.boardSize.height * 1.2, 10)
+        let span = max(all.width, all.height * 1.2, 10)
         let dist = span / 2 / tan(15 * .pi / 180) * 0.9
         camera.camera?.zNear = Double(dist) * 0.05
         camera.camera?.zFar = Double(dist) * 4

@@ -211,18 +211,25 @@ enum PCBRenderer {
         }
 
         // Board
-        let bRect = CGRect(x: m.boardCenter.x - m.boardSize.width / 2, y: m.boardCenter.y - m.boardSize.height / 2, width: m.boardSize.width, height: m.boardSize.height)
-        let boardPath: Path
-        if m.boardOutline.count > 2 {
-            var p = Path()
-            p.addLines(m.boardOutline)
-            p.closeSubpath()
-            boardPath = p
-        } else {
-            boardPath = Path(roundedRect: bRect, cornerRadius: 1.2, style: .continuous)
+        // The panel the boards are cut from, then each board; one mounted over another is lighter.
+        if let panel = m.panel {
+            let path = Path(roundedRect: panel, cornerRadius: 1.2, style: .continuous)
+            mm.fill(path, with: .color(Theme.board.opacity(0.45)))
+            mm.stroke(path, with: .color(Theme.boardEdge.opacity(0.5)), style: StrokeStyle(lineWidth: width(0.15, atLeast: 1), dash: [width(0.8, atLeast: 4)]))
         }
-        mm.fill(boardPath, with: .color(Theme.board))
-        mm.stroke(boardPath, with: .color(Theme.boardEdge.opacity(0.9)), lineWidth: width(0.15, atLeast: 1))
+        for b in m.boards {
+            let boardPath: Path
+            if b.outline.count > 2 {
+                var p = Path()
+                p.addLines(b.outline)
+                p.closeSubpath()
+                boardPath = p
+            } else {
+                boardPath = Path(roundedRect: b.rect, cornerRadius: 1.2, style: .continuous)
+            }
+            mm.fill(boardPath, with: .color(b.isMounted ? Theme.boardMounted.opacity(0.92) : Theme.board))
+            mm.stroke(boardPath, with: .color(Theme.boardEdge.opacity(0.9)), lineWidth: width(0.15, atLeast: 1))
+        }
 
         // Copper: bottom first, then top.
         for layer in [CircuitModel.Layer.bottom, .top] {

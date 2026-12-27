@@ -19,6 +19,8 @@ struct CircuitModel: Sendable {
         var size: CGSize
         var rotation: Double
         var layer: Layer
+        /// Index into `boards` of the board the part is on.
+        var board = 0
         var groupCenter: CGPoint
         var schCenter: CGPoint?
         var schSize: CGSize?
@@ -58,6 +60,7 @@ struct CircuitModel: Sendable {
         var layer: Layer
         var componentId: String?
         var portId: String?
+        var board = 0
     }
 
     struct PlatedHole: Sendable {
@@ -69,11 +72,36 @@ struct CircuitModel: Sendable {
 
     struct Via: Sendable { var center: CGPoint; var outer: CGFloat; var hole: CGFloat }
     struct Hole: Sendable { var center: CGPoint; var diameter: CGFloat }
-    struct Segment: Sendable { var a: CGPoint; var b: CGPoint; var width: CGFloat; var layer: Layer }
+    struct Segment: Sendable { var a: CGPoint; var b: CGPoint; var width: CGFloat; var layer: Layer; var board = 0 }
     struct Polyline: Sendable { var points: [CGPoint]; var width: CGFloat; var layer: Layer; var componentId: String? }
     struct Text: Sendable { var text: String; var at: CGPoint; var size: CGFloat; var rotation: Double; var layer: Layer; var anchor: String }
     struct RectShape: Sendable { var center: CGPoint; var size: CGSize; var rotation: Double; var layer: Layer; var componentId: String? }
     struct Ratline: Sendable { var a: CGPoint; var b: CGPoint }
+    /// One board of the circuit. A circuit can hold several: a panel, boards side by side, or a board
+    /// mounted over another (`<mountedboard>`), which sits `gap` mm above (or below) its carrier.
+    struct Board: Sendable, Identifiable {
+        var id: String
+        var name: String
+        var center: CGPoint
+        var size: CGSize
+        var outline: [CGPoint] = []
+        var thickness = 1.6
+        /// The board this one is mounted on.
+        var carrier: String?
+        var gap = 0.0
+        /// Mounted with its top side towards the carrier.
+        var faceDown = false
+        /// Height of the board's middle over the first board's middle, in mm (3D views).
+        var lift = 0.0
+        var rect: CGRect { CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height) }
+        var isMounted: Bool { carrier != nil }
+        /// Height of the middle of a slab `h` mm thick lying on the given side of the board.
+        func surface(_ layer: Layer, height h: Double = 0) -> Double {
+            let up = (layer == .top) != faceDown
+            return lift + (up ? 1 : -1) * (thickness / 2 + h / 2)
+        }
+    }
+
     /// What a net is for: the schematic colours its wires and labels by it.
     enum NetRole: Sendable, CaseIterable { case ground, signal, power }
     /// `crossing`: this piece passes over another wire without joining it.
@@ -94,6 +122,11 @@ struct CircuitModel: Sendable {
     var boardSize = CGSize(width: 50, height: 40)
     var boardOutline: [CGPoint] = []
     var boardThickness = 1.6
+    /// Every board, carriers before the boards mounted on them. `boardCenter`, `boardSize` and
+    /// `boardOutline` are the first one's. Never empty.
+    var boards: [Board] = [Board(id: "", name: "board", center: .zero, size: CGSize(width: 50, height: 40))]
+    /// The panel the boards are cut from, when there is one.
+    var panel: CGRect?
     var components: [Component] = []
     var pads: [Pad] = []
     var platedHoles: [PlatedHole] = []
@@ -122,7 +155,13 @@ struct CircuitModel: Sendable {
 
     /// Board-space bounds of everything drawn on the PCB.
     var pcbBounds: CGRect {
-        CGRect(x: boardCenter.x - boardSize.width / 2, y: boardCenter.y - boardSize.height / 2, width: boardSize.width, height: boardSize.height)
+        boards.reduce(panel ?? .null) { $0.union($1.rect) }
+    }
+
+    /// Lowest and highest point of the boards' own slabs, in mm (a stack is taller than one board).
+    var stackHeight: ClosedRange<Double> {
+        let lo = boards.map { $0.lift - $0.thickness / 2 }.min() ?? 0, hi = boards.map { $0.lift + $0.thickness / 2 }.max() ?? 0
+        return lo...hi
     }
 
     var schBounds: CGRect {
@@ -185,12 +224,47 @@ struct CircuitModel: Sendable {
         let schBySource = Dictionary((byType["schematic_component"] ?? []).compactMap { e in str(e["source_component_id"]).map { ($0, e) } }, uniquingKeysWith: { a, _ in a })
         let cadBySource = Dictionary((byType["cad_component"] ?? []).compactMap { e in str(e["source_component_id"]).map { ($0, e) } }, uniquingKeysWith: { a, _ in a })
 
-        if let b = byType["pcb_board"]?.first {
-            boardCenter = pt(b["center"]) ?? .zero
-            boardSize = CGSize(width: num(b["width"]) ?? 50, height: num(b["height"]) ?? 40)
-            boardThickness = num(b["thickness"]) ?? 1.6
-            if let outline = b["outline"] as? [[String: Any]] { boardOutline = outline.map { xy($0) } }
+        // Boards: the engine names them and links each PCB element to its board (`pcb_board_id`).
+        var found: [Board] = (byType["pcb_board"] ?? []).enumerated().map { i, b in
+            let size = CGSize(width: num(b["width"]) ?? 50, height: num(b["height"]) ?? 40)
+            var board = Board(id: str(b["pcb_board_id"]) ?? "board\(i)", name: str(b["board_name"]) ?? "board\(i + 1)", center: pt(b["center"]) ?? .zero, size: size)
+            if let outline = b["outline"] as? [[String: Any]], outline.count > 2 {
+                board.outline = outline.map { xy($0) }
+                let xs = board.outline.map(\.x), ys = board.outline.map(\.y)
+                if size.width <= 0 || size.height <= 0, let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() {
+                    board.size = CGSize(width: x1 - x0, height: y1 - y0)
+                    board.center = CGPoint(x: (x0 + x1) / 2, y: (y0 + y1) / 2)
+                }
+            }
+            board.thickness = num(b["thickness"]) ?? 1.6
+            if (b["is_mounted_to_carrier_board"] as? Bool) == true {
+                board.carrier = str(b["carrier_pcb_board_id"]) ?? ""
+                board.gap = num(b["board_to_board_distance"]) ?? 5
+                board.faceDown = str(b["mount_orientation"]) == "faceDown"
+            }
+            return board
         }
+        // Carriers first, so a mounted board is drawn over its carrier and its height is known.
+        found = found.filter { !$0.isMounted } + found.filter(\.isMounted)
+        for i in found.indices {
+            guard let cid = found[i].carrier else { continue }
+            let carrier = found[..<i].first { $0.id == cid } ?? found.first { !$0.isMounted }
+            found[i].lift = (carrier?.lift ?? 0) + (carrier?.thickness ?? 1.6) / 2 + found[i].gap + found[i].thickness / 2
+        }
+        if let first = found.first {
+            boards = found
+            boardCenter = first.center
+            boardSize = first.size
+            boardThickness = first.thickness
+            boardOutline = first.outline
+        }
+        if let p = byType["pcb_panel"]?.first, let w = num(p["width"]), let h = num(p["height"]), w > 0, h > 0 {
+            let c = pt(p["center"]) ?? .zero
+            panel = CGRect(x: c.x - w / 2, y: c.y - h / 2, width: w, height: h)
+        }
+        let boardIndex = Dictionary(boards.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        func boardOf(_ e: [String: Any]) -> Int { str(e["pcb_board_id"]).flatMap { boardIndex[$0] } ?? 0 }
+        var boardOfComponent: [String: Int] = [:]
 
         // Pins: what each connects to, by connectivity key (shared with the net it's on).
         var netByKey: [String: String] = [:]
@@ -226,6 +300,7 @@ struct CircuitModel: Sendable {
         }
 
         for p in byType["pcb_component"] ?? [] {
+            if let id = str(p["pcb_component_id"]) { boardOfComponent[id] = boardOf(p) }
             guard let sid = str(p["source_component_id"]), let s = sources[sid], let name = str(s["name"]) else { continue }
             var gc = CGPoint.zero
             if let gid = str(p["pcb_group_id"]), let g = groups[gid] { gc = pt(g["anchor_position"]) ?? pt(g["center"]) ?? .zero }
@@ -246,7 +321,7 @@ struct CircuitModel: Sendable {
                 name: name, ftype: ftype, mpn: str(s["manufacturer_part_number"]), value: value,
                 footprint: str(cad?["footprinter_string"]), supplierPart: supplier, pcbId: str(p["pcb_component_id"]),
                 center: pt(p["center"]) ?? .zero, size: size, rotation: num(p["rotation"]) ?? 0, layer: layer(p["layer"]),
-                groupCenter: gc, schCenter: pt(sch?["center"]),
+                board: boardOf(p), groupCenter: gc, schCenter: pt(sch?["center"]),
                 schSize: (sch?["size"] as? [String: Any]).map { CGSize(width: num($0["width"]) ?? 1, height: num($0["height"]) ?? 1) },
                 symbol: str(sch?["symbol_name"]), height3D: h3,
                 modelURL: str(cad?["model_obj_url"]).flatMap { URL(string: $0) },
@@ -267,7 +342,8 @@ struct CircuitModel: Sendable {
                 shape = .rect(CGSize(width: num(p["width"]) ?? 0.6, height: num(p["height"]) ?? 0.6), rotation: num(p["ccw_rotation"]) ?? 0,
                               radius: CGFloat(num(p["rect_border_radius"]) ?? num(p["corner_radius"]) ?? 0))
             }
-            pads.append(Pad(center: shape.isPolygon ? .zero : c, shape: shape, layer: layer(p["layer"]), componentId: str(p["pcb_component_id"]), portId: str(p["pcb_port_id"])))
+            pads.append(Pad(center: shape.isPolygon ? .zero : c, shape: shape, layer: layer(p["layer"]), componentId: str(p["pcb_component_id"]), portId: str(p["pcb_port_id"]),
+                            board: str(p["pcb_component_id"]).flatMap { boardOfComponent[$0] } ?? boardOf(p)))
         }
         for h in byType["pcb_plated_hole"] ?? [] {
             let hole = CGFloat(num(h["hole_diameter"]) ?? num(h["hole_width"]) ?? 0.8)
@@ -294,7 +370,7 @@ struct CircuitModel: Sendable {
             for r in route {
                 guard str(r["route_type"]) == "wire" else { prev = nil; continue }
                 let p = xy(r), l = layer(r["layer"]), w = CGFloat(num(r["width"]) ?? 0.15)
-                if let (pp, pl, _) = prev, pl == l { traces.append(Segment(a: pp, b: p, width: w, layer: l)) }
+                if let (pp, pl, _) = prev, pl == l { traces.append(Segment(a: pp, b: p, width: w, layer: l, board: boardOf(t))) }
                 prev = (p, l, w)
             }
         }
@@ -358,7 +434,7 @@ struct CircuitModel: Sendable {
         }
 
         let known: Set<String> = ["pcb_board", "pcb_component", "pcb_smtpad", "pcb_plated_hole", "pcb_via", "pcb_hole", "pcb_trace", "pcb_silkscreen_path",
-                                  "pcb_silkscreen_line", "pcb_silkscreen_text", "pcb_courtyard_rect", "pcb_port", "pcb_group", "schematic_component",
+                                  "pcb_silkscreen_line", "pcb_silkscreen_text", "pcb_courtyard_rect", "pcb_port", "pcb_group", "pcb_panel", "schematic_component",
                                   "schematic_port", "schematic_trace", "schematic_net_label", "schematic_text", "source_component", "source_port",
                                   "source_trace", "source_net", "source_group", "cad_component"]
         for t in byType.keys where !known.contains(t) && !t.hasSuffix("_error") && !t.hasSuffix("_warning") { unknownTypes.insert(t) }

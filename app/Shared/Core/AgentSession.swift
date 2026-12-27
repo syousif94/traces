@@ -440,6 +440,12 @@ final class AgentSession {
             lines.append("selected: \(s) \(c.displayPart)\(lcsc) at (\(fmt(Double(c.center.x))), \(fmt(Double(c.center.y)))) mm, rotation \(fmt(c.rotation))°, \(c.layer.rawValue)")
         }
         lines.append("board: \(fmt(Double(doc.circuit.boardSize.width))) × \(fmt(Double(doc.circuit.boardSize.height))) mm, \(doc.circuit.components.count) components")
+        if doc.circuit.boards.count > 1 {
+            for b in doc.circuit.boards {
+                let on = b.isMounted ? ", mounted \(fmt(b.gap)) mm \(b.faceDown ? "face down " : "")over its carrier" : ""
+                lines.append("  board \(b.name): \(fmt(Double(b.size.width))) × \(fmt(Double(b.size.height))) mm at (\(fmt(Double(b.center.x))), \(fmt(Double(b.center.y))))\(on)")
+            }
+        }
         let rc = doc.routedCounts
         lines.append("routing: \(rc.routed) routed, \(rc.unrouted) unrouted")
         lines.append("DRC: \(doc.drcErrors) errors, \(doc.drcWarnings) warnings")

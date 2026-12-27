@@ -32,7 +32,122 @@ function errorLocation(err: any): { file?: string; line?: number; col?: number }
   return {}
 }
 
+// ---- Several boards in one circuit (a panel, boards side by side, a board mounted on another) ----
+// tscircuit emits a pcb_board for each, but leaves the parts unlinked to them, and its checks and
+// exporters only look at the first board. So the engine links every PCB element to its board
+// (`pcb_board_id`) and runs the checks and the exports a board at a time.
+
+/** Source that asks for more than one board. */
+function wantsSeveralBoards(files: Record<string, string>): boolean {
+  let boards = 0
+  for (const [name, src] of Object.entries(files)) {
+    if (!/\.tsx?$/.test(name)) continue
+    if (/<(mountedboard|panel|subpanel)\b/.test(src)) return true
+    boards += src.match(/<board\b/g)?.length ?? 0
+  }
+  return boards > 1
+}
+
+/** What the source says about each `<mountedboard>`: the engine keeps none of it in the circuit. */
+function mountedSpecs(files: Record<string, string>): { name?: string; distance?: number; orientation?: string }[] {
+  const specs: { name?: string; distance?: number; orientation?: string }[] = []
+  for (const [file, src] of Object.entries(files)) {
+    if (!/\.tsx?$/.test(file)) continue
+    for (const m of src.matchAll(/<mountedboard\b([^>]*)>/g)) {
+      const attrs = m[1]
+      const d = attrs.match(/boardToBoardDistance=\{?["']?([\d.]+)\s*(mm|in)?/)
+      specs.push({
+        name: attrs.match(/\bname=["']([^"']+)["']/)?.[1],
+        distance: d ? Number(d[1]) * (d[2] === "in" ? 25.4 : 1) : undefined,
+        orientation: attrs.match(/mountOrientation=["'](\w+)["']/)?.[1],
+      })
+    }
+  }
+  return specs
+}
+
+/** Adds `pcb_board_id` to each PCB element, and a name, subcircuit and stacking height to each board. */
+function linkBoards(cj: any[], files: Record<string, string> = {}) {
+  const boards = cj.filter((e) => e.type === "pcb_board")
+  if (boards.length < 2) return
+  const groups = cj.filter((e) => e.type === "source_group")
+  const groupBySub = new Map<string, any>(groups.filter((g) => g.subcircuit_id).map((g) => [g.subcircuit_id, g]))
+  // A mounted board comes without its subcircuit: pair them up in the order they were rendered.
+  const mounted = boards.filter((b) => b.is_mounted_to_carrier_board && !b.subcircuit_id)
+  if (mounted.length) {
+    const specs = mountedSpecs(files)
+    const taken = new Set(boards.map((b) => b.subcircuit_id).filter(Boolean))
+    let free = groups.filter((g) => g.is_subcircuit && !taken.has(g.subcircuit_id))
+    const named = free.filter((g) => specs.some((s) => s.name && s.name === g.name))
+    if (named.length === mounted.length) free = named
+    mounted.forEach((b, i) => {
+      const g = free[i]
+      if (!g) return
+      b.subcircuit_id = g.subcircuit_id
+      const spec = specs.find((s) => s.name && s.name === g.name) ?? (specs.length === mounted.length ? specs[i] : undefined)
+      b.board_to_board_distance = spec?.distance ?? 5
+      b.mount_orientation = spec?.orientation ?? "faceUp"
+    })
+  }
+  const boardBySub = new Map<string, any>()
+  for (const b of boards) {
+    if (!b.subcircuit_id) continue
+    boardBySub.set(b.subcircuit_id, b)
+    const g = groupBySub.get(b.subcircuit_id)
+    if (g?.name && !g.was_automatically_named) b.board_name = g.name
+  }
+  const unnamed = boards.filter((b) => !b.board_name)
+  unnamed.forEach((b) => (b.board_name = unnamed.length === 1 ? "main" : `board${boards.indexOf(b) + 1}`))
+  // Carriers before the boards mounted on them: whatever reads "the board" then gets a carrier.
+  const first = cj.findIndex((e) => e.type === "pcb_board")
+  const ordered = [...boards.filter((b) => !b.is_mounted_to_carrier_board), ...boards.filter((b) => b.is_mounted_to_carrier_board)]
+  const rest = cj.filter((e) => e.type !== "pcb_board")
+  cj.splice(0, cj.length, ...rest.slice(0, first), ...ordered, ...rest.slice(first))
+  const boardOfSub = (sub?: string): any => {
+    for (let s = sub, n = 0; s && n < 50; n++) {
+      const b = boardBySub.get(s)
+      if (b) return b
+      s = groupBySub.get(s)?.parent_subcircuit_id
+    }
+  }
+  const subOfComponent = new Map<string, string>()
+  for (const e of cj) if (e.type === "pcb_component" && e.subcircuit_id) subOfComponent.set(e.pcb_component_id, e.subcircuit_id)
+  for (const e of cj) {
+    if (typeof e.type !== "string" || e.pcb_board_id) continue
+    if (!e.type.startsWith("pcb_") && e.type !== "cad_component") continue
+    if (e.type === "pcb_board" || e.type === "pcb_panel") continue
+    const b = boardOfSub(e.subcircuit_id ?? subOfComponent.get(e.pcb_component_id))
+    if (b) e.pcb_board_id = b.pcb_board_id
+  }
+}
+
+/** One circuit per board (its own parts and nothing of the other boards), or the circuit as it is. */
+function perBoard(cj: any[]): { name?: string; circuitJson: any[] }[] {
+  const boards = cj.filter((e) => e.type === "pcb_board")
+  if (boards.length < 2) return [{ circuitJson: cj }]
+  if (!boards.every((b) => b.board_name)) linkBoards(cj)
+  return boards.map((b) => ({
+    name: b.board_name,
+    circuitJson: cj.filter((e) =>
+      e.type === "pcb_board" ? e === b : e.type === "pcb_panel" ? false : !e.pcb_board_id || e.pcb_board_id === b.pcb_board_id,
+    ),
+  }))
+}
+
 async function compile(job: Extract<Job, { kind: "compile" }>) {
+  const first = await compileOnce(job, wantsSeveralBoards(job.files))
+  const cj: any[] = (first as any).circuitJson ?? []
+  // The placement checks measure every part against the first board, and their errors stop the
+  // autorouter: with several boards they are left to the DRC job, which checks a board at a time.
+  const several = cj.filter((e) => e.type === "pcb_board").length > 1
+  if (several && !wantsSeveralBoards(job.files) && cj.some((e) => e.type === "pcb_placement_error")) {
+    const again = await compileOnce(job, true)
+    return { ...again, ms: (first as any).ms + ((again as any).ms ?? 0) }
+  }
+  return first
+}
+
+async function compileOnce(job: Extract<Job, { kind: "compile" }>, severalBoards: boolean) {
   const t0 = performance.now()
   const runner = new CircuitRunner({ disableCdnLoading: true } as any)
   try {
@@ -43,6 +158,7 @@ async function compile(job: Extract<Job, { kind: "compile" }>) {
       checkAvailability: false,
       useCloudAutorouter: false,
       routingDisabled: job.autoroute === false,
+      ...(severalBoards ? { placementDrcChecksDisabled: true } : {}),
     } as any)
     // A file with circuit.add(...) is a script entry; otherwise the entry exports a component.
     const src = job.files[job.entry] ?? ""
@@ -51,6 +167,7 @@ async function compile(job: Extract<Job, { kind: "compile" }>) {
     await runner.renderUntilSettled()
     if (cancelled.has(job.id)) return { cancelled: true }
     const circuitJson = await runner.getCircuitJson()
+    linkBoards(circuitJson as any[], job.files)
     const errors = circuitJson
       .filter((e: any) => typeof e.type === "string" && e.type.endsWith("_error"))
       .map((e: any) => ({ type: e.type, message: e.message ?? e.type }))
@@ -68,7 +185,12 @@ async function compile(job: Extract<Job, { kind: "compile" }>) {
 
 async function drc(job: Extract<Job, { kind: "drc" }>) {
   const t0 = performance.now()
-  const found: any[] = await runAllChecks(job.circuitJson as any)
+  const found: any[] = []
+  for (const b of perBoard(job.circuitJson)) {
+    for (const v of (await runAllChecks(b.circuitJson as any)) as any[]) {
+      found.push(b.name && v.message && String(v.type).startsWith("pcb_") ? { ...v, message: `${b.name}: ${v.message}` } : v)
+    }
+  }
   const existing = job.circuitJson.filter(
     (e: any) => typeof e.type === "string" && e.type.startsWith("pcb_") && (e.type.endsWith("_error") || e.type.endsWith("_warning")),
   )
@@ -107,9 +229,20 @@ function b64(text: string): string {
 }
 
 async function exportFab(job: Extract<Job, { kind: "export" }>) {
-  const cj = job.circuitJson as any
   const files: Record<string, string> = {}
-  const want = new Set(job.formats)
+  // A panel is made as one piece; boards that are not panelised each get their own folder.
+  const panel = job.circuitJson.some((e: any) => e.type === "pcb_panel")
+  const parts = panel ? [{ name: undefined, circuitJson: job.circuitJson }] : perBoard(job.circuitJson)
+  for (const part of parts) {
+    const dir = part.name ? `${part.name.replace(/[^\w.-]+/g, "_")}/` : ""
+    const one = await exportOne(part.circuitJson, new Set(job.formats))
+    for (const [name, content] of Object.entries(one)) files[dir + name] = content
+  }
+  return { files }
+}
+
+async function exportOne(cj: any, want: Set<string>) {
+  const files: Record<string, string> = {}
   if (want.has("gerber")) {
     const gerbers = convertCircuitJsonToGerberFiles(cj)
     for (const [name, content] of Object.entries(gerbers)) { if (name.includes("drill")) continue; files[`gerber/${name.endsWith(".gbr") ? name : name + ".gbr"}`] = b64(String(content)) }
@@ -127,7 +260,7 @@ async function exportFab(job: Extract<Job, { kind: "export" }>) {
   if (want.has("pnp")) {
     files["pick_and_place.csv"] = b64(convertCircuitJsonToPickAndPlaceCsv(cj))
   }
-  return { files }
+  return files
 }
 
 async function runJob(job: Job): Promise<any> {

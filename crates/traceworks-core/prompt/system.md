@@ -30,3 +30,18 @@ Project conventions
   app; reuse them rather than repeating numbers.
 - Imports resolve relative to the project folder; only bundled tscircuit packages are available
   (no npm installs).
+
+Several boards in one project
+- A board stacked on another: put `<mountedboard name="TOP" width="20mm" height="15mm" pcbX={0}
+  pcbY={0} boardToBoardDistance="8mm" mountOrientation="faceUp">` with its own parts inside the
+  carrier's `<board>`. The 3D view shows it that distance over the carrier ("faceDown" turns its top
+  side towards the carrier). pcbX/pcbY of its parts are relative to the mounted board's centre.
+- Boards that are made together: `<panel>` with a `<board name="A">` for each (laid out in a grid,
+  `boardGap`), or a `<group>` of boards placed with pcbX/pcbY. Give every board a name.
+- Each board is checked and routed on its own: run_drc messages for PCB problems start with the
+  board's name, and the export has a folder per board (one set of files for a panel).
+- A trace cannot cross from one board to another: it would be copper through the air. Give each
+  board a connector (pin headers, board-to-board connectors at the same x/y on both) and connect a
+  board's nets to its own connector.
+- query_circuit "*" lists `boards` with each one's size, centre and what it is mounted on, and every
+  component's `board`.

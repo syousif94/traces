@@ -33,6 +33,8 @@ enum Theme {
 
     // Board colours (same in both themes).
     static let board = Color(hex: 0x2B3A33)
+    /// A board mounted over another one.
+    static let boardMounted = Color(hex: 0x36493F)
     static let boardEdge = Color(hex: 0x8FBCBB)
     static let copperTop = Color(hex: 0xD08770)
     static let copperBottom = Color(hex: 0x81A1C1)

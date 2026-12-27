@@ -29,13 +29,21 @@ struct Board3DView: View {
     static func posed(_ m: CircuitModel, aspect: Float = 1) -> Entity {
         let e = makeBoard(m)
         // Scale the board so its long side is a fixed share of the frame, whatever its size in mm.
-        let long = Float(max(m.boardSize.width, m.boardSize.height)) * 0.01
+        let all = m.pcbBounds
+        let long = Float(max(all.width, all.height)) * 0.01
+        // Several boards are looked at around their shared middle, not the first board's.
+        if m.boards.count > 1 {
+            let h = m.stackHeight
+            e.position = [-Float(all.midX) * 0.01, -Float(h.lowerBound + h.upperBound) / 2 * 0.01, Float(all.midY) * 0.01]
+        }
         let target: Float = 0.95 * min(max(aspect, 0.6), 1.3)
-        if long > 0 { e.scale = .init(repeating: target / long) }
+        let scaled = Entity()
+        scaled.addChild(e)
+        if long > 0 { scaled.scale = .init(repeating: target / long) }
         let yaw = simd_quatf(angle: -.pi / 9, axis: [0, 1, 0])
         let tilt = simd_quatf(angle: .pi / 4, axis: [1, 0, 0])
         let holder = Entity()
-        holder.addChild(e)
+        holder.addChild(scaled)
         holder.orientation = tilt * yaw
         return holder
     }
@@ -44,7 +52,6 @@ struct Board3DView: View {
     static func makeBoard(_ m: CircuitModel) -> Entity {
         let root = Entity()
         let s: Float = 0.01  // 1 mm → 1 cm so the default camera frames it
-        let th = Float(m.boardThickness) * s
         func mat(_ hex: UInt32, rough: Float = 0.6, metal: Bool = false) -> SimpleMaterial {
             let key = "\(hex)-\(rough)-\(metal)"
             if let m = materials[key] { return m }
@@ -58,16 +65,19 @@ struct Board3DView: View {
         // Pads and copper are plain boxes: one shared unit cube, scaled per slab (generating a mesh
         // for each of hundreds of slabs held up the main thread after every compile).
         let cube = unitCube
-        let board = ModelEntity(mesh: .generateBox(width: Float(m.boardSize.width) * s, height: th, depth: Float(m.boardSize.height) * s, cornerRadius: 0.4 * s),
-                                materials: [mat(0x2B3A33, rough: 0.8)])
-        board.position = [Float(m.boardCenter.x) * s, 0, -Float(m.boardCenter.y) * s]
-        root.addChild(board)
-        let top = th / 2
+        for b in m.boards {
+            let board = ModelEntity(mesh: .generateBox(width: Float(b.size.width) * s, height: Float(b.thickness) * s, depth: Float(b.size.height) * s, cornerRadius: 0.4 * s),
+                                    materials: [mat(b.isMounted ? 0x36493F : 0x2B3A33, rough: 0.8)])
+            board.position = [Float(b.center.x) * s, Float(b.lift) * s, -Float(b.center.y) * s]
+            root.addChild(board)
+        }
+        /// Height of the middle of a slab `h` mm thick on that side of a board.
+        func y(_ board: Int, _ layer: CircuitModel.Layer, _ h: Double) -> Float { Float(m.boards[min(board, m.boards.count - 1)].surface(layer, height: h)) * s }
         for p in m.pads {
             guard case .rect(let size, _, _) = p.shape else { continue }
             let e = ModelEntity(mesh: cube, materials: [mat(0xE5C07B, rough: 0.3, metal: true)])
             e.scale = [Float(size.width) * s, 0.04 * s, Float(size.height) * s]
-            e.position = [Float(p.center.x) * s, p.layer == .top ? top + 0.02 * s : -top - 0.02 * s, -Float(p.center.y) * s]
+            e.position = [Float(p.center.x) * s, y(p.board, p.layer, 0.04), -Float(p.center.y) * s]
             root.addChild(e)
         }
         for seg in m.traces {
@@ -76,7 +86,7 @@ struct Board3DView: View {
             guard len > 0.001 else { continue }
             let e = ModelEntity(mesh: cube, materials: [mat(seg.layer == .top ? 0xD08770 : 0x81A1C1, rough: 0.4, metal: true)])
             e.scale = [len * s, 0.035 * s, Float(seg.width) * s]
-            e.position = [Float(seg.a.x + seg.b.x) / 2 * s, seg.layer == .top ? top + 0.018 * s : -top - 0.018 * s, -Float(seg.a.y + seg.b.y) / 2 * s]
+            e.position = [Float(seg.a.x + seg.b.x) / 2 * s, y(seg.board, seg.layer, 0.036), -Float(seg.a.y + seg.b.y) / 2 * s]
             e.orientation = simd_quatf(angle: atan2(dy, dx), axis: [0, 1, 0])
             root.addChild(e)
         }
@@ -86,8 +96,7 @@ struct Board3DView: View {
             let d = Float(c.ftype == "simple_chip" ? max(c.size.height * 0.42, c.size.height - 1.4) : c.size.height * 0.55)
             let color: UInt32 = c.ftype == "simple_led" ? (c.value?.contains("blue") == true ? 0x81A1C1 : 0xA3BE8C) : c.ftype == "simple_chip" ? 0x2E3440 : 0xD8C9A8
             let e = ModelEntity(mesh: .generateBox(width: w * s, height: h * s, depth: d * s, cornerRadius: 0.1 * s), materials: [mat(color, rough: 0.5)])
-            let y = c.layer == .top ? top + h * s / 2 : -top - h * s / 2
-            e.position = [Float(c.center.x) * s, y, -Float(c.center.y) * s]
+            e.position = [Float(c.center.x) * s, y(c.board, c.layer, Double(h)), -Float(c.center.y) * s]
             root.addChild(e)
         }
         return root
