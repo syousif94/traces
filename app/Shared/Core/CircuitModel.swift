@@ -461,6 +461,34 @@ struct CircuitModel: Sendable {
     }
 }
 
+extension CircuitModel {
+    /// The panel's sheet in mm with its routed slots and holes cut out, for the 3D views; nil
+    /// without a panel.
+    var sheetPath: CGPath? {
+        guard let panel else { return nil }
+        let cuts = CGMutablePath()
+        for c in cutouts {
+            switch c.shape {
+            case .circle(let r): cuts.addEllipse(in: CGRect(x: c.center.x - r, y: c.center.y - r, width: r * 2, height: r * 2))
+            case .polygon(let pts) where pts.count > 2:
+                cuts.addLines(between: pts)
+                cuts.closeSubpath()
+            case .rect(let size, let rotation, let radius):
+                let r = max(0, min(radius, min(size.width, size.height) / 2 - 0.001))
+                let box = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+                cuts.addRoundedRect(in: box, cornerWidth: r, cornerHeight: r,
+                                    transform: CGAffineTransform(translationX: c.center.x, y: c.center.y).rotated(by: rotation * .pi / 180))
+            default: break
+            }
+        }
+        for h in holes {
+            cuts.addEllipse(in: CGRect(x: h.center.x - h.diameter / 2, y: h.center.y - h.diameter / 2, width: h.diameter, height: h.diameter))
+        }
+        let sheet = CGPath(roundedRect: panel, cornerWidth: min(1, panel.width / 4), cornerHeight: min(1, panel.height / 4), transform: nil)
+        return cuts.isEmpty ? sheet : sheet.subtracting(cuts.union(cuts))
+    }
+}
+
 extension CircuitModel.PadShape {
     var isPolygon: Bool { if case .polygon = self { true } else { false } }
 }

@@ -130,6 +130,21 @@ enum Thumbnails {
         for b in m.boards {
             root.addChildNode(box(b.size.width, CGFloat(b.thickness), b.size.height, material(b.isMounted ? 0x36493F : 0x2B3A33), at: at(b.center, CGFloat(b.lift)), chamfer: 0.4))
         }
+        // A panel's sheet with its slots, under the boards.
+        if let path = m.sheetPath {
+            #if os(macOS)
+            let outline = NSBezierPath(cgPath: path)
+            #else
+            let outline = UIBezierPath(cgPath: path)
+            #endif
+            outline.flatness = 0.05
+            let shape = SCNShape(path: outline, extrusionDepth: CGFloat(m.boardThickness) - 0.06)
+            shape.materials = [material(0x1F2A25)]
+            let node = SCNNode(geometry: shape)
+            node.eulerAngles = vec(-.pi / 2, 0, 0)
+            node.position = vec(-c.x, -mid, c.y)
+            root.addChildNode(node)
+        }
         let copper = material(0xD08770, metal: true), copperB = material(0x81A1C1, metal: true), padMat = material(0xE5C07B, metal: true)
         for s in m.traces {
             let dx = s.b.x - s.a.x, dy = s.b.y - s.a.y

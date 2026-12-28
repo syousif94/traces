@@ -45,6 +45,10 @@ Several boards in one project
   `maxWidth`/`maxHeight` tune it. The slots, holes and score lines show in the PCB view and go into
   the panel's one set of Gerber and drill files. The same board several times: render the board's
   component more than once inside the panel, each with its own `name`.
+- Boards that stack after they are broken out of one sheet: give each the same connector
+  (`<pinheader>`) at the same pcbX/pcbY, so the pins line up when one sits on the other. Tabs sit at
+  the middle of each edge (`tabCountPerEdge={1}`), so keep connectors and other parts at an edge
+  away from the middle, or run_drc reports them overlapping the mouse bites.
 - Each board is checked and routed on its own: run_drc messages for PCB problems start with the
   board's name, and the export has a folder per board (one set of files for a panel).
 - A trace cannot cross from one board to another: it would be copper through the air. Give each

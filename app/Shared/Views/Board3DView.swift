@@ -71,6 +71,14 @@ struct Board3DView: View {
             board.position = [Float(b.center.x) * s, Float(b.lift) * s, -Float(b.center.y) * s]
             root.addChild(board)
         }
+        // A panel: the sheet the boards are cut from, with its slots and mouse bites, a little
+        // thinner and darker than the boards lying in it.
+        if let mesh = sheetMesh(m, scale: s) {
+            let sheet = ModelEntity(mesh: mesh, materials: [mat(0x1F2A25, rough: 0.85)])
+            sheet.orientation = simd_quatf(angle: -.pi / 2, axis: [1, 0, 0])  // drawn in x/y, laid flat: +y of the board is −z
+            root.addChild(sheet)
+            sheet.position.y -= sheet.visualBounds(relativeTo: root).center.y
+        }
         /// Height of the middle of a slab `h` mm thick on that side of a board.
         func y(_ board: Int, _ layer: CircuitModel.Layer, _ h: Double) -> Float { Float(m.boards[min(board, m.boards.count - 1)].surface(layer, height: h)) * s }
         for p in m.pads {
@@ -100,6 +108,21 @@ struct Board3DView: View {
             root.addChild(e)
         }
         return root
+    }
+
+    /// The panel's sheet as a mesh, kept until the circuit changes (the view rebuilds on every update).
+    @MainActor private static var sheet: (revision: UUID?, mesh: MeshResource?) = (nil, nil)
+    @MainActor private static func sheetMesh(_ m: CircuitModel, scale s: Float) -> MeshResource? {
+        if m.revision != nil, sheet.revision == m.revision { return sheet.mesh }
+        var mesh: MeshResource?
+        if let path = m.sheetPath {
+            var options = MeshResource.ShapeExtrusionOptions()
+            options.extrusionMethod = .linear(depth: Float(m.boardThickness - 0.06) * s)
+            var scale = CGAffineTransform(scaleX: CGFloat(s), y: CGFloat(s))
+            if let scaled = path.copy(using: &scale) { mesh = try? MeshResource(extruding: Path(scaled), extrusionOptions: options) }
+        }
+        sheet = (m.revision, mesh)
+        return mesh
     }
 
     @MainActor private static let unitCube = MeshResource.generateBox(size: 1)
