@@ -37,6 +37,7 @@ struct SettingsView: View {
                 if let e = signInError {
                     Section { Label("Couldn't sign in: \(e)", systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.red) }
                 }
+                modelerSection
                 if AppSettings.managerAvailable { managerSection }
                 if let doc {
                     Section {
@@ -196,6 +197,22 @@ extension SettingsView {
     func prompt(_ provider: String) -> String {
         if !hasKey(provider) { return provider == "aiproxy" ? "See models" : "Add a key" }
         return "Choose a model"
+    }
+
+    /// The model the agent hands a drawing to when it needs a part's 3D model made.
+    @ViewBuilder var modelerSection: some View {
+        let models = settings.workerModels
+        Section {
+            Picker("Model generator", selection: $settings.modelerModel) {
+                Text("Same as the agent").tag("")
+                ForEach(models, id: \.id) { Text($0.vision ? $0.name : "\($0.name) (no pictures)").tag($0.id) }
+                if !settings.modelerModel.isEmpty, !models.contains(where: { $0.id == settings.modelerModel }) {
+                    Text(settings.modelerModel).tag(settings.modelerModel)
+                }
+            }
+        } header: { Text("3D models") } footer: {
+            Text("Parts show their real 3D model when they have one. Ask the agent to make one for a part: it can build simple packages itself, and for others it hands the datasheet's drawing (or a picture in the project) to this model, which builds the part from shapes.")
+        }
     }
 
     /// The manager: on or off, and the model it runs on.

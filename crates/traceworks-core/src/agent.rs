@@ -19,6 +19,7 @@ use std::time::Duration;
 const MAX_TOOL_CALLS: usize = 40;
 const SYSTEM: &str = include_str!("../prompt/system.md");
 const REFERENCE: &str = include_str!("../prompt/tscircuit-reference.md");
+const MODELER: &str = include_str!("../prompt/modeler.md");
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ModelConfig {
@@ -74,6 +75,8 @@ pub(crate) struct Thread {
 pub struct Agent {
     project: Arc<Project>,
     config: Mutex<ModelConfig>,
+    /// The model `generate_model` runs on; the agent's own when none is set.
+    modeler: Mutex<Option<ModelConfig>>,
     thread: Mutex<Thread>,
     cancel: AtomicBool,
     /// The background request being read right now, so `cancel` can stop it on the server.
@@ -269,6 +272,152 @@ pub(crate) struct BoardHarness<'a> {
     pub slug_hint: String,
     /// The user reads this chat (not a delegated one), so the model may ask them things.
     pub ask: bool,
+    /// The model `generate_model` runs on; without one the tool isn't offered.
+    pub modeler: Option<Modeler<'a>>,
+}
+
+/// The model that makes 3D models from drawings for `generate_model`, and what its calls run under.
+pub(crate) struct Modeler<'a> {
+    pub config: ModelConfig,
+    pub cancel: &'a AtomicBool,
+    pub in_flight: &'a InFlight,
+    pub title: String,
+    pub reference: (String, String),
+}
+
+pub(crate) const GENERATE_MODEL: &str = "generate_model";
+
+fn generate_model_def() -> Value {
+    json!({
+        "name": GENERATE_MODEL,
+        "description": "Have the model generator (a second model, chosen in Settings) make a part's 3D model from a drawing. It reads the drawing,                         builds the part from shapes and saves models/<name>.obj and models/<name>.shapes.json, as make_model does. Give the drawing                         as `lcsc` or `url` (the part's datasheet; add `pages` with the package-drawing pages when you know them, which makes it                         faster and cheaper) or `file` (a PDF, PNG or JPEG in the project folder). `description` says what the part is and anything                         the drawing does not: the package name, which variant on the page, pin count, orientation of pin 1 against the footprint.                         With no drawing it works from the description alone. For a simple part whose dimensions you already know, make_model                         yourself is quicker. Afterwards put cadModel={{ objUrl: \"models/<name>.obj\" }} on the part and compile.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "File name without extension, e.g. the part's name or package"},
+                "description": {"type": "string"},
+                "lcsc": {"type": "string", "description": "LCSC id of the part, e.g. C6186"},
+                "url": {"type": "string", "description": "A datasheet PDF link"},
+                "pages": {"type": "string", "description": "Pages of the PDF with the drawing, e.g. \"12-13\""},
+                "file": {"type": "string", "description": "Path of a PDF, PNG or JPEG in the project"}
+            },
+            "required": ["name", "description"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// The generator's only tool: `make_model`, always under the name it was asked for.
+struct ModelerHarness<'a> {
+    project: &'a Project,
+    host: &'a dyn EngineHost,
+    slug_hint: &'a str,
+    stem: &'a str,
+    made: Option<String>,
+}
+
+impl Harness for ModelerHarness<'_> {
+    fn tool_defs(&self) -> Vec<Value> {
+        board_tool_defs().into_iter().filter(|t| t["name"] == "make_model").collect()
+    }
+    fn call(&mut self, _id: &str, name: &str, args: &Value, _emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
+        if name != "make_model" {
+            return ToolOutput::err(format!("no tool {name} here; use make_model"));
+        }
+        let mut args = args.clone();
+        args["name"] = json!(self.stem);
+        let mut out = tools::call(self.project, self.host, name, &args, self.slug_hint);
+        if !out.is_error {
+            self.made = Some(out.text.clone());
+        }
+        // The agent that asked compiles; this loop has no compile to be reminded of.
+        out.wrote = false;
+        out
+    }
+}
+
+/// The drawing for `generate_model` as a content block: a datasheet's pages, or a file of the project.
+fn drawing_block(project: &Project, args: &Value) -> std::result::Result<Option<(Value, bool)>, String> {
+    let given = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let document = |pdf: &[u8], title: &str| json!({"type": "document", "title": title, "source": {"type": "base64", "media_type": "application/pdf", "data": b64.encode(pdf)}});
+    if let Some(file) = given("file") {
+        let rel = file.trim_start_matches("./");
+        if rel.starts_with('/') || rel.split('/').any(|c| c == ".." || c == ".git") {
+            return Err(format!("path not allowed: {file}"));
+        }
+        let bytes = std::fs::read(std::path::Path::new(&project.root_path()).join(rel)).map_err(|e| format!("could not read {file}: {e}"))?;
+        if bytes.len() > 20 * 1024 * 1024 {
+            return Err(format!("{file} is over 20 MB"));
+        }
+        if bytes.starts_with(b"%PDF") {
+            let (pdf, _) = tools::pick_pages(&bytes, given("pages"))?;
+            return Ok(Some((document(&pdf, rel), false)));
+        }
+        let media = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+            "image/png"
+        } else if bytes.starts_with(&[0xFF, 0xD8]) {
+            "image/jpeg"
+        } else {
+            return Err(format!("{file} is not a PDF, PNG or JPEG"));
+        };
+        return Ok(Some((json!({"type": "image", "source": {"type": "base64", "media_type": media, "data": b64.encode(&bytes)}}), true)));
+    }
+    if given("lcsc").is_some() || given("url").is_some() {
+        if !project.settings().network_tools {
+            return Err("network tools are switched off for this project, so the datasheet can't be fetched; give `file` instead".into());
+        }
+        let out = tools::read_datasheet(args).map_err(|e| e.to_string())?;
+        return match out.document_pdf {
+            Some((pdf, title)) => Ok(Some((document(&pdf, &title), false))),
+            None => Err(out.text),
+        };
+    }
+    Ok(None)
+}
+
+/// `generate_model`: a short loop on the generator's model, with the drawing in its first message.
+fn generate_model(project: &Project, host: &dyn EngineHost, modeler: &Modeler, slug_hint: &str, id: &str, args: &Value, emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
+    let given = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    let Some(name) = given("name") else { return ToolOutput::err("`name` required: the model's file name, e.g. the part's name") };
+    let stem = match crate::model3d::file_stem(name) {
+        Ok(s) => s,
+        Err(e) => return ToolOutput::err(e),
+    };
+    let Some(description) = given("description") else { return ToolOutput::err("`description` required: what the part is") };
+    let drawing = match drawing_block(project, args) {
+        Ok(d) => d,
+        Err(e) => return ToolOutput::err(e),
+    };
+    let config = &modeler.config;
+    if matches!(drawing, Some((_, true))) && !config.vision {
+        return ToolOutput::err(format!("the model generator ({}) can't read pictures. Pick one that can in Settings, or give the drawing as a PDF.", config.model));
+    }
+    let mut text = format!("Make the 3D model \"{stem}\".\n\n{description}");
+    text.push_str(if drawing.is_some() { "\n\nThe drawing is attached." } else { "\n\nThere is no drawing: work from the description and the usual dimensions of such a part." });
+    let mut content = vec![json!({"type": "text", "text": text})];
+    content.extend(drawing.map(|(block, _)| block));
+    let mut th = new_thread();
+    th.messages.push(json!({"role": "user", "content": content}));
+    let mut harness = ModelerHarness { project, host, slug_hint, stem: &stem, made: None };
+    let bg = Background { dir: None, title: modeler.title.clone(), reference: modeler.reference.clone(), in_flight: modeler.in_flight };
+    let run = run_loop(&mut th, config, MODELER, modeler.cancel, &mut harness, &bg, None, &mut |ev, keep| {
+        let mut ev = ev.clone();
+        ev["task"] = json!(id);
+        emit(ev, keep);
+    });
+    let said = match &run {
+        Ok(out) => out.summary.trim().to_string(),
+        Err(e) => format!("The generator ({}) failed: {e}", config.model),
+    };
+    match harness.made {
+        Some(made) => {
+            let mut o = ToolOutput::ok(format!("{made}\n\nThe generator ({}) says: {}", config.model, if said.is_empty() { "(nothing)" } else { &said }), "model made");
+            o.wrote = true;
+            o
+        }
+        None => ToolOutput::err(format!("No model was made. {}", if said.is_empty() { "The generator stopped without calling make_model." } else { &said })),
+    }
 }
 
 pub(crate) fn board_tool_defs() -> Vec<Value> {
@@ -277,9 +426,16 @@ pub(crate) fn board_tool_defs() -> Vec<Value> {
 
 impl Harness for BoardHarness<'_> {
     fn tool_defs(&self) -> Vec<Value> {
-        board_tool_defs()
+        let mut defs = board_tool_defs();
+        if self.modeler.is_some() {
+            defs.push(generate_model_def());
+        }
+        defs
     }
-    fn call(&mut self, _id: &str, name: &str, args: &Value, _emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
+    fn call(&mut self, id: &str, name: &str, args: &Value, emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
+        if let (GENERATE_MODEL, Some(modeler)) = (name, &self.modeler) {
+            return generate_model(self.project, self.host, modeler, &self.slug_hint, id, args, emit);
+        }
         tools::call(self.project, self.host, name, args, &self.slug_hint)
     }
     fn asks_user(&self) -> bool {
@@ -660,11 +816,16 @@ impl Agent {
     #[uniffi::constructor]
     pub fn new(project: Arc<Project>, config: ModelConfig) -> Arc<Self> {
         let thread = thread_files(&project_threads(&project)).pop().and_then(|(p, _)| load_thread(&p)).unwrap_or_else(new_thread);
-        Arc::new(Agent { project, config: Mutex::new(config), thread: Mutex::new(thread), cancel: AtomicBool::new(false), in_flight: Mutex::new(None), busy: AtomicBool::new(false) })
+        Arc::new(Agent { project, config: Mutex::new(config), modeler: Mutex::new(None), thread: Mutex::new(thread), cancel: AtomicBool::new(false), in_flight: Mutex::new(None), busy: AtomicBool::new(false) })
     }
 
     pub fn set_config(&self, config: ModelConfig) {
         *self.config.lock().unwrap() = config;
+    }
+
+    /// The model that makes 3D models from drawings (`generate_model`); nothing: the agent's own.
+    pub fn set_modeler(&self, config: Option<ModelConfig>) {
+        *self.modeler.lock().unwrap() = config;
     }
 
     /// The panel's history for this thread, as a JSON array of events.
@@ -759,7 +920,14 @@ impl Agent {
             reference: (format!("board:{}", th.id), format!(":{name}")),
             in_flight: &self.in_flight,
         };
-        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint, ask: true };
+        let modeler = Modeler {
+            config: self.modeler.lock().unwrap().clone().unwrap_or_else(|| config.clone()),
+            cancel: &self.cancel,
+            in_flight: &self.in_flight,
+            title: bg.title.clone(),
+            reference: bg.reference.clone(),
+        };
+        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint, ask: true, modeler: Some(modeler) };
         let run = run_loop(th, config, &system, &self.cancel, &mut harness, &bg, resume, &mut |ev, _| listener.on_event(ev.to_string()));
         save_thread(&dir, th);
         let out = run?;
@@ -810,6 +978,7 @@ pub(crate) fn brief_args(name: &str, args: &Value) -> String {
         "search_parts" | "search_registry" => pick("query").map(|q| format!("\"{q}\"")).unwrap_or_default(),
         "query_circuit" => pick("selector").unwrap_or_default(),
         "set_placement" => pick("component").unwrap_or_default(),
+        "make_model" | "generate_model" => pick("name").unwrap_or_default(),
         "render_snapshot" => pick("view").unwrap_or_default(),
         "autoroute" => args["nets"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
         "open_board" | "list_chats" => pick("board").unwrap_or_default(),
@@ -1156,6 +1325,16 @@ fn to_openai(system: &str, messages: &[Value]) -> Vec<Value> {
                         }
                     }
                     Some("text") => out.push(json!({"role": "user", "content": b["text"]})),
+                    // A picture or PDF given with the message itself (a drawing for the model generator).
+                    Some("image") => {
+                        let url = format!("data:{};base64,{}", b["source"]["media_type"].as_str().unwrap_or("image/png"), b["source"]["data"].as_str().unwrap_or(""));
+                        out.push(json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}));
+                    }
+                    Some("document") => {
+                        let name = format!("{}.pdf", b["title"].as_str().unwrap_or("drawing"));
+                        let data = format!("data:application/pdf;base64,{}", b["source"]["data"].as_str().unwrap_or(""));
+                        out.push(json!({"role": "user", "content": [{"type": "file", "file": {"filename": name, "file_data": data}}]}));
+                    }
                     _ => {}
                 }
             }
@@ -1402,6 +1581,72 @@ mod tests {
             sock.write_all(body.as_bytes()).unwrap();
         });
         (format!("http://{addr}"), rx)
+    }
+
+    /// `generate_model`: the generator's model gets the drawing, calls make_model, and the files land
+    /// on the agent branch under the name that was asked for.
+    #[test]
+    fn generate_model_runs_the_generator() {
+        use std::io::{Read, Write};
+        let replies = [
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"m1\",\"function\":{\"name\":\"make_model\",\"arguments\":\"{\\\"name\\\":\\\"other\\\",\\\"shapes\\\":[{\\\"type\\\":\\\"box\\\",\\\"size\\\":[5,4,1.5]}]}\"}}]}}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"A 5 x 4 x 1.5 mm body.\"}}]}\n\ndata: [DONE]\n\n",
+        ];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for body in replies {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = sock.read(&mut buf).unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let len = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                        if req.len() >= end + 4 + len { break; }
+                    }
+                    if n == 0 { break; }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&req).to_string());
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                sock.write_all(head.as_bytes()).unwrap();
+                sock.write_all(body.as_bytes()).unwrap();
+            }
+        });
+        struct NoEngine;
+        impl EngineHost for NoEngine {
+            fn compile(&self, _f: String, _a: bool) -> String { "{}".into() }
+            fn run_drc(&self, _c: String) -> String { "{}".into() }
+            fn render_snapshot(&self, _v: String, _h: Vec<String>) -> Vec<u8> { vec![] }
+            fn export_fab(&self, _f: Vec<String>) -> String { "{}".into() }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.tsx"), "export default () => <board width=\"10mm\" height=\"10mm\" />\n").unwrap();
+        std::fs::write(dir.path().join("drawing.png"), [0x89, b'P', b'N', b'G', 1, 2, 3]).unwrap();
+        let project = Project::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let (cancel, in_flight) = (AtomicBool::new(false), Mutex::new(None));
+        let modeler = Modeler { config: config("openrouter", base, "x/y"), cancel: &cancel, in_flight: &in_flight, title: String::new(), reference: (String::new(), String::new()) };
+        let mut harness = BoardHarness { project: &project, host: &NoEngine, slug_hint: "model".into(), ask: false, modeler: Some(modeler) };
+        assert!(harness.tool_defs().iter().any(|t| t["name"] == GENERATE_MODEL));
+        let mut events = Vec::new();
+        let out = harness.call("g1", GENERATE_MODEL, &json!({"name": "J1", "description": "A 5 x 4 mm part", "file": "drawing.png"}), &mut |ev, _| events.push(ev));
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.wrote);
+        assert!(out.text.contains("models/J1.obj") && out.text.contains("A 5 x 4 x 1.5 mm body."), "{}", out.text);
+        assert!(project.read_file("models/J1.obj".into(), true).unwrap().contains("f 1 "));
+        assert!(project.read_file("models/J1.shapes.json".into(), true).unwrap().contains("\"box\""));
+        assert!(project.read_file("models/other.obj".into(), true).is_err());
+        // The generator's steps show under the call, and the model compiles nothing by itself.
+        assert!(events.iter().all(|e| e["task"] == "g1"));
+        assert!(!project.file_map_json(true).contains("models/J1.obj"));
+        let first = rx.recv().unwrap();
+        assert!(first.contains("data:image/png;base64,") && first.contains("make_model") && !first.contains("edit_file"));
     }
 
     fn config(provider: &str, base: String, model: &str) -> ModelConfig {

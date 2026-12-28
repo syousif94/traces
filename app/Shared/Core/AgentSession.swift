@@ -217,6 +217,7 @@ final class AgentSession {
             run { listener in _ = try? core.resumeTurn(host: AppManagerHost(), listener: listener) }
         } else if let agent, let host = document?.host {
             agent.setConfig(config: AppSettings.shared.modelConfig(provider: provider))
+            agent.setModeler(config: AppSettings.shared.modelerConfig)
             run { listener in _ = try? agent.resumeTurn(host: host, listener: listener) }
         }
     }
@@ -316,6 +317,7 @@ final class AgentSession {
             run { listener in _ = try? core.runTurn(message: text, context: context, host: AppManagerHost(), listener: listener) }
         } else if let agent, let doc {
             agent.setConfig(config: AppSettings.shared.modelConfig(provider: provider))
+            agent.setModeler(config: AppSettings.shared.modelerConfig)
             let host = doc.host!
             run { listener in _ = try? agent.runTurn(message: text, context: context, host: host, listener: listener) }
         }

@@ -38,6 +38,11 @@ final class AppSettings {
     var provider: String { didSet { d.set(provider, forKey: "provider") } }
     /// The last few OpenRouter models used, newest first (the agent header's quick menu).
     private(set) var recentOpenRouterModels: [String]
+    /// The model that makes 3D models of parts from drawings (the agent's `generate_model`), as
+    /// "provider:model" (a `WorkerModel.id`); empty: the model the agent itself runs on.
+    var modelerModel: String { didSet { d.set(modelerModel, forKey: "modelerModel") } }
+    /// Its settings, when one is picked and its provider is set up.
+    var modelerConfig: ModelConfig? { modelerModel.isEmpty ? nil : modelConfig(worker: modelerModel) }
     var agentAPIEnabled: Bool { didSet { d.set(agentAPIEnabled, forKey: "agentAPIEnabled") } }
     /// Mac: look for new releases and install them on quit (`Updater`).
     var autoUpdate: Bool { didSet { d.set(autoUpdate, forKey: "autoUpdate") } }
@@ -76,6 +81,7 @@ final class AppSettings {
         provider = first
         agentAPIEnabled = d.object(forKey: "agentAPIEnabled") as? Bool ?? true
         autoUpdate = d.object(forKey: "autoUpdate") as? Bool ?? true
+        modelerModel = d.string(forKey: "modelerModel") ?? ""
         managerEnabled = Self.managerAvailable && (d.object(forKey: "managerEnabled") as? Bool ?? true)
         managerProvider = d.string(forKey: "managerProvider") ?? first
         managerAnthropicModel = d.string(forKey: "managerAnthropicModel") ?? "claude-fable-5-2"

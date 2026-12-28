@@ -20,6 +20,7 @@ pub mod diff;
 pub mod git;
 pub mod jobs;
 pub mod manager;
+pub mod model3d;
 pub mod project;
 pub mod tools;
 

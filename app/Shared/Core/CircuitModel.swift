@@ -28,6 +28,8 @@ struct CircuitModel: Sendable {
         var height3D: Double
         /// The package's 3D model (OBJ), when the part has one (library parts from JLCPCB do).
         var modelURL: URL?
+        /// Where the model goes in 3D, when the part has one.
+        var model: ModelPlacement?
         /// Pins in pin-number order with what each connects to.
         var pins: [Pin] = []
         var displayPart: String {
@@ -37,6 +39,16 @@ struct CircuitModel: Sendable {
             if let footprint { parts.append(footprint) }
             return parts.isEmpty ? ftype.replacingOccurrences(of: "simple_", with: "") : parts.joined(separator: " ")
         }
+    }
+
+    /// A part's 3D model as `cad_component` places it: the model's `origin` point sits at `position`
+    /// (mm, z up from the middle of the board's thickness), turned by `rotation` (degrees about x, y, z).
+    struct ModelPlacement: Sendable {
+        /// `model_obj_url` as written: a link, or a file of the project (`models/J1.obj`).
+        var source: String
+        var position: SIMD3<Double>
+        var rotation: SIMD3<Double>
+        var origin: SIMD3<Double>
     }
 
     struct Pin: Sendable, Identifiable, Hashable {
@@ -330,6 +342,13 @@ struct CircuitModel: Sendable {
                 schSize: (sch?["size"] as? [String: Any]).map { CGSize(width: num($0["width"]) ?? 1, height: num($0["height"]) ?? 1) },
                 symbol: str(sch?["symbol_name"]), height3D: h3,
                 modelURL: str(cad?["model_obj_url"]).flatMap { URL(string: $0) },
+                model: str(cad?["model_obj_url"]).flatMap { source in
+                    func v3(_ any: Any?) -> SIMD3<Double> {
+                        let d = any as? [String: Any]
+                        return SIMD3(num(d?["x"]) ?? 0, num(d?["y"]) ?? 0, num(d?["z"]) ?? 0)
+                    }
+                    return source.isEmpty ? nil : ModelPlacement(source: source, position: v3(cad?["position"]), rotation: v3(cad?["rotation"]), origin: v3(cad?["model_origin_position"]))
+                },
                 pins: (pinsBySource[sid] ?? []).sorted { ($0.number ?? .max, $0.name) < ($1.number ?? .max, $1.name) }))
         }
         components.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

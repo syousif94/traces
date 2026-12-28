@@ -162,6 +162,10 @@ impl Project {
         if agent {
             if let Some(ov) = &inner.overlay {
                 for (p, f) in &ov.files {
+                    // Only sources go to the engine (not a part's 3D model).
+                    if !SOURCE_EXTS.contains(&Path::new(p).extension().and_then(|x| x.to_str()).unwrap_or("")) {
+                        continue;
+                    }
                     match &f.content {
                         Some(c) => {
                             out.insert(p.clone(), c.clone());

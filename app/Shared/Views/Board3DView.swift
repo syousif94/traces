@@ -1,8 +1,8 @@
 import RealityKit
 import SwiftUI
 
-/// 3D board: extruded board, pads and copper as thin slabs, component bodies as boxes with a height
-/// fallback (no bundled GLB models yet). Orbit with drag/pinch.
+/// 3D board: extruded board, pads and copper as thin slabs, and each part as its real model when it
+/// has one that is loaded (`PartModels`), else a box of a likely height. Orbit with drag/pinch.
 struct Board3DView: View {
     @Bindable var doc: DocumentModel
 
@@ -12,10 +12,10 @@ struct Board3DView: View {
 
     var body: some View {
         RealityView { content in
-            content.add(Self.posed(doc.circuit, aspect: aspect))
+            content.add(Self.posed(doc.circuit, models: doc.modelKeys, aspect: aspect))
         } update: { content in
             content.entities.removeAll()
-            content.add(Self.posed(doc.circuit, aspect: aspect))
+            content.add(Self.posed(doc.circuit, models: doc.modelKeys, aspect: aspect))
         }
         .realityViewCameraControls(.orbit)
         .onGeometryChange(for: Float.self) { g in Float(g.size.width / max(g.size.height, 1)) } action: { aspect = $0 }
@@ -26,8 +26,8 @@ struct Board3DView: View {
     /// The board turned to a three-quarter view (the camera starts square-on from the front, which
     /// would show only its edge); orbiting starts from there.
     @MainActor
-    static func posed(_ m: CircuitModel, aspect: Float = 1) -> Entity {
-        let e = makeBoard(m)
+    static func posed(_ m: CircuitModel, models: [String: String] = [:], aspect: Float = 1) -> Entity {
+        let e = makeBoard(m, models: models)
         // Scale the board so its long side is a fixed share of the frame, whatever its size in mm.
         let all = m.pcbBounds
         let long = Float(max(all.width, all.height)) * 0.01
@@ -49,7 +49,7 @@ struct Board3DView: View {
     }
 
     @MainActor
-    static func makeBoard(_ m: CircuitModel) -> Entity {
+    static func makeBoard(_ m: CircuitModel, models: [String: String] = [:]) -> Entity {
         let root = Entity()
         let s: Float = 0.01  // 1 mm → 1 cm so the default camera frames it
         func mat(_ hex: UInt32, rough: Float = 0.6, metal: Bool = false) -> SimpleMaterial {
@@ -99,6 +99,18 @@ struct Board3DView: View {
             root.addChild(e)
         }
         for c in m.components {
+            // The part's real model, when it has one and it is loaded.
+            if let place = c.model, let key = models[place.source], let model = PartModels.shared.entity(key) {
+                let board = m.boards[min(c.board, m.boards.count - 1)]
+                let holder = Entity()
+                model.position = -PartModels.scene(SIMD3<Float>(place.origin))
+                holder.addChild(model)
+                holder.scale = .init(repeating: s)
+                holder.orientation = PartModels.orientation(place.rotation)
+                holder.position = [Float(place.position.x) * s, Float(board.lift + place.position.z) * s, -Float(place.position.y) * s]
+                root.addChild(holder)
+                continue
+            }
             let h = Float(c.height3D)
             let w = Float(c.ftype == "simple_chip" ? max(c.size.width * 0.42, c.size.width - 1.4) : c.size.width * 0.55)
             let d = Float(c.ftype == "simple_chip" ? max(c.size.height * 0.42, c.size.height - 1.4) : c.size.height * 0.55)

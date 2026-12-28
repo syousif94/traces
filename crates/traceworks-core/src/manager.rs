@@ -653,7 +653,7 @@ impl ManagerHarness<'_> {
         // Saved before it runs, so the chat exists if the app quits partway.
         agent::save_thread(&dir, &th);
         let system = agent::system_prompt(&agent::board_notes(&root));
-        let mut harness = BoardHarness { project: &project, host: engine.as_ref(), slug_hint: task.to_string(), ask: false };
+        let mut harness = BoardHarness { project: &project, host: engine.as_ref(), slug_hint: task.to_string(), ask: false, modeler: None };
         // A worker's step isn't kept for a relaunch: the manager's own step is, and starts it again.
         let bg = Background { dir: None, title: self.title.clone(), reference: self.reference.clone(), in_flight: &mgr.in_flight };
         let run = agent::run_loop(&mut th, &config, &system, &mgr.cancel, &mut harness, &bg, None, &mut |ev, keep| {

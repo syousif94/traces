@@ -70,14 +70,14 @@ enum Thumbnails {
     private static var saveGeneration: [String: Int] = [:]
 
     /// Builds and renders the picture off the main thread; a newer save for the same board wins.
-    static func save(_ model: CircuitModel, for project: URL) {
+    static func save(_ model: CircuitModel, for project: URL, models: [String: String] = [:]) {
         guard !model.isEmpty, model.boardSize.width > 0 else { return }
         let key = project.standardizedFileURL.path
         let gen = (saveGeneration[key] ?? 0) + 1
         saveGeneration[key] = gen
         let dest = url(for: project)
         Task {
-            let png = await Task.detached(priority: .utility) { render(model) }.value
+            let png = await Task.detached(priority: .utility) { render(model, models: models) }.value
             guard let png, saveGeneration[key] == gen else { return }
             await Task.detached(priority: .utility) { try? png.write(to: dest, options: .atomic) }.value
             guard saveGeneration[key] == gen else { return }
@@ -85,8 +85,8 @@ enum Thumbnails {
         }
     }
 
-    private nonisolated static func render(_ model: CircuitModel) -> Data? {
-        let (scene, camera) = scene(for: model)
+    private nonisolated static func render(_ model: CircuitModel, models: [String: String]) -> Data? {
+        let (scene, camera) = scene(for: model, models: models)
         let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
         renderer.scene = scene
         renderer.pointOfView = camera
@@ -101,7 +101,7 @@ enum Thumbnails {
     }
 
     /// Board, copper, pads and component bodies in mm, board centre at the origin, +y up the board.
-    nonisolated static func scene(for m: CircuitModel) -> (SCNScene, SCNNode) {
+    nonisolated static func scene(for m: CircuitModel, models: [String: String] = [:]) -> (SCNScene, SCNNode) {
         let scene = SCNScene()
         scene.background.contents = PlatformColor.clear
         let root = SCNNode()
@@ -164,7 +164,22 @@ enum Thumbnails {
             }
             root.addChildNode(box(size.width, 0.04, size.height, padMat, at: at(p.center, y(p.board, p.layer, 0.05))))
         }
+        var geometries: [String: SCNGeometry] = [:]
         for comp in m.components {
+            // The part's real model, when it has one and it is loaded.
+            if let place = comp.model, let key = models[place.source], let geo = geometries[key] ?? PartModels.shared.flat(key).map(geometry) {
+                geometries[key] = geo
+                let board = m.boards[min(comp.board, m.boards.count - 1)]
+                let node = SCNNode(geometry: geo)
+                node.simdOrientation = simd_quatf(angle: -.pi / 2, axis: [1, 0, 0])   // the model's z up → the scene's y up
+                node.simdPosition = -PartModels.scene(SIMD3<Float>(place.origin))
+                let holder = SCNNode()
+                holder.addChildNode(node)
+                holder.simdOrientation = PartModels.orientation(place.rotation)
+                holder.position = at(CGPoint(x: place.position.x, y: place.position.y), CGFloat(board.lift + place.position.z))
+                root.addChildNode(holder)
+                continue
+            }
             let h = CGFloat(comp.height3D)
             let chip = comp.ftype == "simple_chip"
             let w = chip ? max(comp.size.width * 0.42, comp.size.width - 1.4) : comp.size.width * 0.55
@@ -198,6 +213,29 @@ enum Thumbnails {
         ambient.light?.intensity = 450
         scene.rootNode.addChildNode(ambient)
         return (scene, camera)
+    }
+
+    /// A part's model as SceneKit geometry, in the model's own axes.
+    private nonisolated static func geometry(_ flat: PartModels.Flat) -> SCNGeometry {
+        let positions = flat.groups.flatMap(\.positions), normals = flat.groups.flatMap(\.normals)
+        var elements: [SCNGeometryElement] = [], materials: [SCNMaterial] = []
+        var start: Int32 = 0
+        for g in flat.groups {
+            let n = Int32(g.positions.count)
+            elements.append(SCNGeometryElement(indices: Array(start..<(start + n)), primitiveType: .triangles))
+            start += n
+            let mat = SCNMaterial()
+            mat.lightingModel = .physicallyBased
+            mat.diffuse.contents = PlatformColor(red: CGFloat(g.color.x), green: CGFloat(g.color.y), blue: CGFloat(g.color.z), alpha: 1)
+            mat.roughness.contents = PartModels.Flat.metallic(g.color) ? 0.35 : 0.6
+            mat.metalness.contents = PartModels.Flat.metallic(g.color) ? 0.6 : 0
+            mat.isDoubleSided = true
+            materials.append(mat)
+        }
+        let geo = SCNGeometry(sources: [SCNGeometrySource(vertices: positions.map { SCNVector3($0.x, $0.y, $0.z) }),
+                                        SCNGeometrySource(normals: normals.map { SCNVector3($0.x, $0.y, $0.z) })], elements: elements)
+        geo.materials = materials
+        return geo
     }
 
     private nonisolated static func vec(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> SCNVector3 {
@@ -241,7 +279,7 @@ enum Thumbnails {
             else { continue }
             let data = r.circuitJSON
             let model = await Task.detached { CircuitModel.decode(data) }.value
-            save(model, for: u)
+            save(model, for: u, models: await PartModels.shared.load(Set(model.components.compactMap { $0.model?.source }), project: project))
             if !model.isEmpty { saveCircuit(data, for: u) }
             if !exists(for: u) || modified(pic).map({ $0 < (newest ?? .distantPast) }) == true { triedEmpty[key] = newest ?? Date() }
         }

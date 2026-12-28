@@ -91,6 +91,22 @@ final class DocumentModel {
     // Compile
     var circuit = CircuitModel()
     var circuitJSON = Data()
+    /// The parts' 3D models that are loaded, by the model's source as the part names it (`PartModels`).
+    private(set) var modelKeys: [String: String] = [:]
+    private var modelTask: Task<Void, Never>?
+    /// Load the models the circuit's parts name (again after each compile: a project's own model
+    /// file may have changed), then redraw the board's picture with them.
+    private func loadModels() {
+        let sources = Set(circuit.components.compactMap { $0.model?.source })
+        modelTask?.cancel()
+        guard !sources.isEmpty else { modelKeys = [:]; return }
+        modelTask = Task { [weak self, project] in
+            let keys = await PartModels.shared.load(sources, project: project)
+            guard let self, !Task.isCancelled, keys != self.modelKeys else { return }
+            self.modelKeys = keys
+            self.scheduleThumbnail()
+        }
+    }
     var compileErrors: [EngineMessage] = []
     var compileMs: Int?
     var compiling = false
@@ -196,6 +212,7 @@ final class DocumentModel {
             guard let self, self.circuit.isEmpty, !model.isEmpty else { return }
             self.circuit = model
             self.circuitJSON = data
+            self.loadModels()
         }
     }
 
@@ -335,6 +352,7 @@ final class DocumentModel {
             circuit = model
             project.setCircuitJson(json: String(decoding: data, as: UTF8.self))
             selected.removeAll { model.component(named: $0) == nil }
+            loadModels()
             scheduleThumbnail()
             await runDRC()
         }
@@ -358,7 +376,7 @@ final class DocumentModel {
 
     private func saveThumbnail() {
         thumbnailPending = false
-        Thumbnails.save(circuit, for: url)
+        Thumbnails.save(circuit, for: url, models: modelKeys)
         if !showsAgentView { Thumbnails.saveCircuit(circuitJSON, for: url) }
     }
 

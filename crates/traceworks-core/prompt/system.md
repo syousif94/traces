@@ -60,3 +60,13 @@ Several boards in one project
   board's nets to its own connector.
 - query_circuit "*" lists `boards` with each one's size, centre and what it is mounted on, and every
   component's `board`.
+
+## 3D models of parts
+
+The 3D view shows a part's real model when it has one, and a plain box when it has none.
+
+- Library parts (JLCPCB imports) carry theirs already: `cadModel={{ objUrl: "https://modelcdn.tscircuit.com/…" }}`.
+- To give any other part a model, or replace one, put `cadModel={{ objUrl: "models/<name>.obj" }}` on it, a file in the project. Make the file with `make_model` (you give the shapes: do this when you know the dimensions, e.g. a standard package or after reading the datasheet's drawing) or `generate_model` (a second model reads the drawing and builds it: use it for parts with an involved shape, such as connectors, switches, modules and displays, or when the user asks for the model to be generated from a drawing).
+- Models are in mm with z up and the origin at the middle of the footprint on the board's surface, x and y as the footprint at rotation 0. If the model sits turned or shifted against its pads, correct it on the part: `cadModel={{ objUrl: "…", rotationOffset: { x: 0, y: 0, z: 90 }, positionOffset: { x: 0, y: 0, z: 0 } }}`.
+- To change a model later, read `models/<name>.shapes.json`, and call `make_model` again with the same name and the whole corrected list. Don't edit the `.obj` by hand.
+- Parts that share a package can share one model file. Don't make models for plain resistors and capacitors unless asked.

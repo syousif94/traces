@@ -16,6 +16,7 @@ built on the open-source tscircuit packages and not an official tscircuit produc
 - Live schematic, PCB, 3D and code views; drag, rotate, place vias and route by touch
 - Real parts from JLCPCB with their symbols and footprints
 - Several boards in one project: a panel, boards side by side, or a board stacked on another, each checked and exported on its own
+- Real 3D models of parts in the 3D view (library parts carry theirs); the agent makes a model for any other part from shapes, or hands a drawing to a second model you pick in Settings
 - Gerber, drill, BOM and pick-and-place export; every project is a plain folder with its own git history
 - A manager: one chat for all your boards on your strongest model, which makes small changes itself, hands larger jobs to your other models, checks their work and keeps todos, a progress log and notes
 - AI Proxy (sign in by email, pay as you go), Claude (your Anthropic API key) or any tool-calling model through OpenRouter (your key); a local agent API on the Mac

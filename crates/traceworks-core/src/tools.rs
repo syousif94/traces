@@ -176,6 +176,18 @@ pub fn registry() -> Vec<ToolDef> {
             class: Write,
         },
         ToolDef {
+            name: "make_model",
+            description: "Make a part's 3D model from simple shapes and save it as models/<name>.obj (with the script beside it as models/<name>.shapes.json, the file to edit later). Units are mm, z is up, and the origin is the middle of the part's footprint on the board's surface, with x and y as on the PCB at rotation 0. Each shape: `type` box (`size` [x, y, z]), cylinder (`radius`, `height`, `axis` x|y|z, optional `radius_top` for a taper) or extrude (`points` [[x, y], …] outline, `height`); `at` [x, y, z] is the middle of the shape in x and y and its BOTTOM in z; `rotate` turns it about z (degrees); `color` is #rrggbb or black, grey, silver, gold, copper, white, red, green, blue, yellow, orange, tan, brown; `repeat` {count, step [dx, dy, dz]} (or a list of two for a grid) copies it, e.g. a row of pins. Then show it on the part with cadModel={{ objUrl: \"models/<name>.obj\" }} and compile.",
+            schema: obj(
+                json!({
+                    "name": {"type": "string", "description": "File name without extension, e.g. the part's name or package (J1, SOT-23)"},
+                    "shapes": {"type": "array", "items": {"type": "object"}}
+                }),
+                &["name", "shapes"],
+            ),
+            class: Write,
+        },
+        ToolDef {
             name: "git_log",
             description: "Recent commits on main.",
             schema: obj(json!({"limit": {"type": "integer"}}), &[]),
@@ -272,6 +284,32 @@ fn run(project: &Project, host: &dyn EngineHost, name: &str, args: &Value, slug_
             );
             o.wrote = true;
             o.placement = path.ends_with("manual-edits.json");
+            o
+        }
+        "make_model" => {
+            let stem = crate::model3d::file_stem(s(args, "name").ok_or_else(|| Invalid(missing_args(args, "name")))?).map_err(Invalid)?;
+            // Some models send the list as a JSON string.
+            let shapes = match &args["shapes"] {
+                Value::String(text) => serde_json::from_str(text).map_err(|e| Invalid(format!("`shapes` is not JSON: {e}")))?,
+                other => other.clone(),
+            };
+            let built = match crate::model3d::build(&shapes) {
+                Ok(b) => b,
+                Err(e) => return Ok(ToolOutput::err(format!("{e}\nNothing was written. Fix the shapes and call make_model again."))),
+            };
+            let script = serde_json::to_string_pretty(&json!({"shapes": shapes.get("shapes").unwrap_or(&shapes)}))?;
+            let mut inner = project.lock();
+            project.agent_write(&mut inner, &format!("models/{stem}.shapes.json"), Some(script), slug_hint)?;
+            project.agent_write(&mut inner, &format!("models/{stem}.obj"), Some(built.obj), slug_hint)?;
+            let size: Vec<String> = (0..3).map(|k| format!("{:.2}", built.max[k] - built.min[k])).collect();
+            let mut o = ToolOutput::ok(
+                format!(
+                    "models/{stem}.obj written on the agent branch: {} shapes, {} triangles.\nSize {} × {} × {} mm; x {:.2}…{:.2}, y {:.2}…{:.2}, z {:.2}…{:.2} (z 0 is the board's surface).\nShow it on the part with cadModel={{{{ objUrl: \"models/{stem}.obj\" }}}}, then compile.",
+                    built.shapes, built.triangles, size[0], size[1], size[2], built.min[0], built.max[0], built.min[1], built.max[1], built.min[2], built.max[2]
+                ),
+                format!("{} × {} × {} mm", size[0], size[1], size[2]),
+            );
+            o.wrote = true;
             o
         }
         "compile" | "autoroute" => {
@@ -462,7 +500,7 @@ fn lcsc_datasheet_url(lcsc: &str) -> crate::Result<String> {
 const DATASHEET_MAX_BYTES: u64 = 25 * 1024 * 1024;
 const DATASHEET_PAGES: usize = 30;
 
-fn read_datasheet(args: &Value) -> crate::Result<ToolOutput> {
+pub(crate) fn read_datasheet(args: &Value) -> crate::Result<ToolOutput> {
     use crate::CoreError::{Invalid, Network};
     let (url, title) = match (s(args, "url").filter(|u| !u.trim().is_empty()), s(args, "lcsc").filter(|l| !l.trim().is_empty())) {
         (Some(u), lcsc) => (u.trim().to_string(), lcsc.map(str::to_string).unwrap_or_else(|| "datasheet".into())),
@@ -512,7 +550,7 @@ fn parse_pages(spec: &str, count: usize) -> Result<Vec<u32>, String> {
 }
 
 /// The pages to send: those asked for, else the first 30. Returns the PDF and a note ("pages 1–30 of 72").
-fn pick_pages(bytes: &[u8], spec: Option<&str>) -> Result<(Vec<u8>, String), String> {
+pub(crate) fn pick_pages(bytes: &[u8], spec: Option<&str>) -> Result<(Vec<u8>, String), String> {
     let Ok(mut doc) = lopdf::Document::load_mem(bytes) else {
         // Unreadable here (encrypted, unusual): send it whole and let the model's reader try.
         return Ok((bytes.to_vec(), "whole PDF".into()));
