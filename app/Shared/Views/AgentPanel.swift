@@ -39,7 +39,7 @@ struct AgentPanel: View {
         .safeAreaInset(edge: .top, spacing: 0) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { input }
         .sheet(isPresented: $showDiff) { ReviewDiffSheet(doc: doc) }
-        .sheet(isPresented: $showManage) { ManageAccountSheet() }
+        .sheet(isPresented: $showManage) { AIProxyAccountSheet() }
         .sheet(isPresented: $showManagerState) { ManagerStateSheet(session: session) }
     }
 

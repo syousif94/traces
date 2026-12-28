@@ -19,9 +19,10 @@ mac: project
 ios: project
 	xcodebuild -project app/Traces.xcodeproj -scheme Traces-iOS -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath $(DD) build
 
-test:              ## Rust unit + integration tests, and an engine smoke compile
+test:              ## Rust unit + integration tests, an engine smoke compile, and the Intelligram account models
 	cargo test -p traceworks-core
 	cd engine && bun test-engine.ts ../templates/esp32-s3-devboard
+	scripts/test-aiproxy-account.sh
 
 run-mac: mac
 	open $(DD)/Build/Products/Debug/Traces.app

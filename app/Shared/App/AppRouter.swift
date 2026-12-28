@@ -64,6 +64,8 @@ final class AppRouter {
         open = { [unowned self] url, scoped, new in try? openBoard(url, scoped: scoped, new: new) }
         if AppSettings.shared.agentAPIEnabled { AgentAPI.shared.start() }
         Updater.shared.start()
+        // Traces AI: today's status, and the key's device for the account page when the server has another.
+        Task { await AIProxy.shared.refreshStatus() }
         // UI-test / demo hook: open project folders given on the command line (`-open` can be given
         // more than once: the first takes the start page, the others get a window each).
         let args = CommandLine.arguments

@@ -371,7 +371,7 @@ struct ProviderSettingsSheet: View {
             .task(id: settings.openRouterKey) { if provider == "openrouter" { await loadOpenRouterBalance() } }
             // Signed out (here, or the key was revoked): back to the card, which has Sign In.
             .onChange(of: proxy.account == nil) { _, out in if out, provider == "aiproxy" { dismiss() } }
-            .sheet(isPresented: $showManage) { ManageAccountSheet() }
+            .sheet(isPresented: $showManage) { AIProxyAccountSheet() }
         }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 380)
@@ -440,7 +440,7 @@ struct ProviderSettingsSheet: View {
                 .padding(.vertical, 2)
             }
         } footer: {
-            Text("Card, receipts, daily limit and usage are in Manage account. Sign out forgets this device's key.")
+            Text("The card, daily limit, usage, charges and connected apps are in Manage account. Sign out forgets this device's key.")
         }
         .task { await settings.loadAIProxyModels() }
     }

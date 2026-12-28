@@ -36,7 +36,8 @@ struct AIProxySpendMeter: View {
     }
 }
 
-/// Intelligram account dashboard (card, receipts, daily limit, usage), signed in with the stored key.
+/// Intelligram account dashboard on the web (the card and receipts; "Manage card" in `AIProxyAccountSheet`,
+/// and the whole account on a server without the native account API), signed in with the stored key.
 /// Stripe pages open in the same view. Nothing is kept between presentations; closing refreshes the
 /// status (a 401 there means this app was disconnected: signed out).
 struct ManageAccountSheet: View {

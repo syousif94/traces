@@ -27,6 +27,11 @@ final class AIProxy {
         let limit: Double?
         let billing_status: String?
         let test_mode: Bool?
+        let key_id: String?
+        let app: String?
+        let created_at: Double?
+        /// The device the server has for this key: nil until it is reported (`reportDevice`).
+        let device: AIProxyDevice?
     }
 
     /// Which server: Live (real money), or Test (Stripe test mode) when launched with `-aiproxyTest`.
@@ -143,6 +148,7 @@ final class AIProxy {
         guard test == isTest else { return }
         store(a)
         Push.shared.register()
+        await reportDevice(a)
         await refreshStatus()
     }
 
@@ -197,18 +203,122 @@ final class AIProxy {
                 return
             }
             struct Wrap: Decodable { let data: Status }
-            status = try JSONDecoder().decode(Wrap.self, from: data).data
+            let s = try JSONDecoder().decode(Wrap.self, from: data).data
+            status = s
             statusError = nil
+            // A key from an older build, a renamed device, a system update: tell the server.
+            if AIProxyDevice.needsReport(server: s.device, current: Self.currentDevice()) { await reportDevice(a) }
         } catch {
             guard account?.key == a.key else { return }
             statusError = error.localizedDescription
         }
     }
 
-    /// `{"error": {"message": …}}`
-    private static func message(_ data: Data) -> String? {
-        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])
-            .flatMap { $0["error"] as? [String: Any] }?["message"] as? String
+    private static func message(_ data: Data) -> String? { AIProxyAPI.message(data) }
+
+    // MARK: The key's device
+
+    /// This device, as `POST /key/device` wants it.
+    static func currentDevice() -> AIProxyDevice {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let version = "\(v.majorVersion).\(v.minorVersion)" + (v.patchVersion > 0 ? ".\(v.patchVersion)" : "")
+        #if os(macOS)
+        return AIProxyDevice(name: Host.current().localizedName, model: sysctl("hw.model"), platform: "macos", os: "macOS \(version)").normalized
+        #else
+        let d = UIDevice.current
+        let platform = switch d.userInterfaceIdiom { case .pad: "ipados"; case .vision: "visionos"; case .mac: "macos"; default: "ios" }
+        // "iOS 27.0", "iPadOS 27.0". The name is a plain "iPhone" without the device-name entitlement.
+        return AIProxyDevice(name: d.name, model: ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? sysctl("hw.machine"),
+                             platform: platform, os: "\(d.systemName) \(version)").normalized
+        #endif
+    }
+
+    private static func sysctl(_ name: String) -> String? {
+        var size = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
+        let s = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return s.isEmpty ? nil : s
+    }
+
+    /// What was last sent for which key, so a server that keeps it differently isn't sent it at every refresh.
+    private var deviceSent: (key: String, device: AIProxyDevice)?
+    /// A server from before `/key/device` answered 404: not asked again for a while.
+    private var deviceUnsupported: (server: Server, at: Date)?
+
+    /// `POST {base_url}/key/device`: which device this key lives on, for the account page and the other
+    /// apps. Sent after sign-in and when `GET /key` shows another one. Silent: a failure is tried again
+    /// at the next refresh, and an older server (404) is left alone.
+    private func reportDevice(_ a: AiProxyAccount) async {
+        let device = Self.currentDevice()
+        guard !device.isEmpty, let url = URL(string: "\(a.baseUrl)/key/device") else { return }
+        if let sent = deviceSent, sent.key == a.key, sent.device == device { return }
+        let asked = server
+        if let u = deviceUnsupported, u.server == asked, Date().timeIntervalSince(u.at) < 3600 { return }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(a.key)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: device.body)
+        guard let (_, resp) = try? await URLSession.shared.data(for: req), let code = (resp as? HTTPURLResponse)?.statusCode else { return }
+        if (200..<300).contains(code) { deviceSent = (a.key, device) }
+        else if code == 404 { deviceUnsupported = (asked, Date()) }
+    }
+
+    // MARK: The account, natively
+
+    /// A server from before `GET /account` answered 404: Manage account opens the web view, and the
+    /// native screen isn't tried again for a while.
+    private var accountUnsupported: (server: Server, at: Date)?
+    var nativeAccountUnavailable: Bool {
+        accountUnsupported.map { $0.server == server && Date().timeIntervalSince($0.at) < 600 } ?? false
+    }
+
+    /// One call to the account API with the key. A 401 signs out, as everywhere.
+    private func call(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> (Int, Data) {
+        guard let a = account, let url = URL(string: a.baseUrl + path) else { throw AIProxyAPIError.signedOut }
+        var req = URLRequest(url: url, timeoutInterval: 30)
+        req.httpMethod = method
+        req.setValue("Bearer \(a.key)", forHTTPHeaderField: "Authorization")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await URLSession.shared.data(for: req) }
+        catch { throw AIProxyAPIError.network(error.localizedDescription) }
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401, account?.key == a.key { signOut() }
+        return (code, data)
+    }
+
+    /// `GET {base_url}/account`. Throws `AIProxyAPIError`; `.unsupported` (an older server) means the web view.
+    func loadAccount() async throws -> AIProxyAccountInfo {
+        let asked = server
+        let (code, data) = try await call("/account")
+        do {
+            let info = try AIProxyAPI.account(status: code, data: data)
+            accountUnsupported = nil
+            return info
+        } catch AIProxyAPIError.unsupported {
+            accountUnsupported = (asked, Date())
+            throw AIProxyAPIError.unsupported
+        }
+    }
+
+    /// `PATCH {base_url}/account {"limit": n}`: the daily limit in dollars. A 400 carries the message to show.
+    func setLimit(_ dollars: Double) async throws -> AIProxyAccountInfo {
+        let (code, data) = try await call("/account", method: "PATCH", body: ["limit": dollars])
+        let info = try AIProxyAPI.account(status: code, data: data)
+        await refreshStatus()   // the spend meter in Settings shows the limit too
+        return info
+    }
+
+    /// `GET {base_url}/account/charges`: the billing history, newest first; `before` gets an older page.
+    func loadCharges(before: String? = nil) async throws -> AIProxyChargePage {
+        let (code, data) = try await call(AIProxyAPI.chargesPath(before: before))
+        return try AIProxyAPI.charges(status: code, data: data)
     }
 
     /// The account dashboard, signed in with the key in a header (never in the URL).
