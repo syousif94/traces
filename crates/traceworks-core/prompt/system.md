@@ -45,6 +45,10 @@ Several boards in one project
   `maxWidth`/`maxHeight` tune it. The slots, holes and score lines show in the PCB view and go into
   the panel's one set of Gerber and drill files. The same board several times: render the board's
   component more than once inside the panel, each with its own `name`.
+- Keep a sheet tight unless asked otherwise: `edgePadding="0mm"` leaves out the frame around the
+  boards (the boards' outer edges are then the sheet's edge, with no slots or holes there), and
+  `boardGap="1mm"` is the narrowest slot to route between two boards (the app cuts the slots back
+  to the gap; below 1 mm there is no slot left to break along).
 - Boards that stack after they are broken out of one sheet: give each the same connector
   (`<pinheader>`) at the same pcbX/pcbY, so the pins line up when one sits on the other. Tabs sit at
   the middle of each edge (`tabCountPerEdge={1}`), so keep connectors and other parts at an edge

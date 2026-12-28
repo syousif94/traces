@@ -121,6 +121,52 @@ function linkBoards(cj: any[], files: Record<string, string> = {}) {
   }
 }
 
+/**
+ * tscircuit routes a 2 mm slot along every edge of every board in a panel, whatever the gap between
+ * the boards and whether or not there is a frame around them. Keep what can be made: slots are cut
+ * back to the room between the boards, slots and mouse bites off the sheet (a panel without edge
+ * padding) go, and the two copies of a slot that two neighbours share become one.
+ */
+function tidyPanel(cj: any[]) {
+  const panel = cj.find((e) => e.type === "pcb_panel")
+  if (!panel?.center || !(panel.width > 0) || !(panel.height > 0)) return
+  type Box = { x0: number; x1: number; y0: number; y1: number }
+  const box = (c: { x: number; y: number }, w: number, h: number): Box => ({ x0: c.x - w / 2, x1: c.x + w / 2, y0: c.y - h / 2, y1: c.y + h / 2 })
+  const sheet = box(panel.center, panel.width, panel.height)
+  const boards: Box[] = cj.filter((e) => e.type === "pcb_board" && e.center && e.width > 0 && e.height > 0).map((b) => box(b.center, b.width, b.height))
+  const eps = 0.01, thinnest = 0.3
+  const drop = new Set<any>()
+  const seen = new Set<string>()
+  const key = (...n: number[]) => n.map((v) => v.toFixed(2)).join(",")
+  for (const e of cj) {
+    if (e.type === "pcb_cutout" && e.pcb_panel_id && e.shape === "rect" && e.center) {
+      const turned = Math.abs((((e.rotation ?? 0) % 180) + 180) % 180 - 90) < 1
+      if (!turned && Math.abs((((e.rotation ?? 0) % 180) + 180) % 180) > 1) continue
+      const r = box(e.center, turned ? e.height : e.width, turned ? e.width : e.height)
+      const acrossX = r.x1 - r.x0 < r.y1 - r.y0 // the slot's width runs along x
+      for (const b of boards) {
+        if (r.x0 >= b.x1 - eps || r.x1 <= b.x0 + eps || r.y0 >= b.y1 - eps || r.y1 <= b.y0 + eps) continue
+        if (acrossX) (b.x0 + b.x1 > r.x0 + r.x1 ? (r.x1 = Math.min(r.x1, b.x0)) : (r.x0 = Math.max(r.x0, b.x1)))
+        else (b.y0 + b.y1 > r.y0 + r.y1 ? (r.y1 = Math.min(r.y1, b.y0)) : (r.y0 = Math.max(r.y0, b.y1)))
+      }
+      r.x0 = Math.max(r.x0, sheet.x0); r.x1 = Math.min(r.x1, sheet.x1); r.y0 = Math.max(r.y0, sheet.y0); r.y1 = Math.min(r.y1, sheet.y1)
+      const w = r.x1 - r.x0, h = r.y1 - r.y0, k = "c" + key(r.x0, r.x1, r.y0, r.y1)
+      if (w < thinnest || h < thinnest || seen.has(k)) { drop.add(e); continue }
+      seen.add(k)
+      e.center = { x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 }
+      e.width = turned ? h : w
+      e.height = turned ? w : h
+      if (typeof e.corner_radius === "number") e.corner_radius = Math.min(e.corner_radius, Math.min(w, h) / 2)
+    } else if (e.type === "pcb_hole" && String(e.pcb_hole_id ?? "").includes("mouse_bite")) {
+      const k = "h" + key(e.x, e.y)
+      const inside = e.x > sheet.x0 + eps && e.x < sheet.x1 - eps && e.y > sheet.y0 + eps && e.y < sheet.y1 - eps
+      if (!inside || seen.has(k)) drop.add(e)
+      seen.add(k)
+    }
+  }
+  if (drop.size) cj.splice(0, cj.length, ...cj.filter((e) => !drop.has(e)))
+}
+
 /** One circuit per board (its own parts and nothing of the other boards), or the circuit as it is. */
 function perBoard(cj: any[]): { name?: string; circuitJson: any[] }[] {
   const boards = cj.filter((e) => e.type === "pcb_board")
@@ -183,6 +229,7 @@ async function compileOnce(job: Extract<Job, { kind: "compile" }>, severalBoards
     if (cancelled.has(job.id)) return { cancelled: true }
     const circuitJson = await runner.getCircuitJson()
     linkBoards(circuitJson as any[], job.files)
+    tidyPanel(circuitJson as any[])
     const errors = circuitJson
       .filter((e: any) => typeof e.type === "string" && e.type.endsWith("_error"))
       .map((e: any) => ({ type: e.type, message: e.message ?? e.type }))
