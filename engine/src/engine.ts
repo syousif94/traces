@@ -126,11 +126,26 @@ function perBoard(cj: any[]): { name?: string; circuitJson: any[] }[] {
   const boards = cj.filter((e) => e.type === "pcb_board")
   if (boards.length < 2) return [{ circuitJson: cj }]
   if (!boards.every((b) => b.board_name)) linkBoards(cj)
+  // Anything in a board's subcircuit is that board's, its source traces included: left in, they
+  // would be reported as unrouted on every other board.
+  const parent = new Map<string, string>()
+  for (const g of cj) if (g.type === "source_group" && g.subcircuit_id) parent.set(g.subcircuit_id, g.parent_subcircuit_id)
+  const boardBySub = new Map<string, string>(boards.filter((b) => b.subcircuit_id).map((b) => [b.subcircuit_id, b.pcb_board_id]))
+  const boardOf = (e: any): string | undefined => {
+    if (e.pcb_board_id) return e.pcb_board_id
+    for (let sub = e.subcircuit_id, n = 0; sub && n < 50; sub = parent.get(sub), n++) {
+      const id = boardBySub.get(sub)
+      if (id) return id
+    }
+  }
   return boards.map((b) => ({
     name: b.board_name,
-    circuitJson: cj.filter((e) =>
-      e.type === "pcb_board" ? e === b : e.type === "pcb_panel" ? false : !e.pcb_board_id || e.pcb_board_id === b.pcb_board_id,
-    ),
+    circuitJson: cj.filter((e) => {
+      if (e.type === "pcb_board") return e === b
+      if (e.type === "pcb_panel") return false
+      const id = boardOf(e)
+      return !id || id === b.pcb_board_id
+    }),
   }))
 }
 

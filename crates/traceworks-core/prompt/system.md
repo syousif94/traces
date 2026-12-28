@@ -38,6 +38,13 @@ Several boards in one project
   side towards the carrier). pcbX/pcbY of its parts are relative to the mounted board's centre.
 - Boards that are made together: `<panel>` with a `<board name="A">` for each (laid out in a grid,
   `boardGap`), or a `<group>` of boards placed with pcbX/pcbY. Give every board a name.
+- One sheet with cut lines, to snap the boards apart after assembly: `<panel layoutMode="grid"
+  boardGap="3mm" panelizationMethod="tab-routing" mouseBites>` routes slots around every board and
+  leaves tabs perforated with mouse-bite holes; `vScore` in place of `mouseBites` scores the tabs
+  instead; `tabCountPerEdge`, `tabWidth`, `tabLength`, `edgePadding`, `row`/`col` and
+  `maxWidth`/`maxHeight` tune it. The slots, holes and score lines show in the PCB view and go into
+  the panel's one set of Gerber and drill files. The same board several times: render the board's
+  component more than once inside the panel, each with its own `name`.
 - Each board is checked and routed on its own: run_drc messages for PCB problems start with the
   board's name, and the export has a folder per board (one set of files for a panel).
 - A trace cannot cross from one board to another: it would be copper through the air. Give each

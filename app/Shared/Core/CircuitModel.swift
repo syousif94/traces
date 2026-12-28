@@ -76,6 +76,8 @@ struct CircuitModel: Sendable {
     struct Polyline: Sendable { var points: [CGPoint]; var width: CGFloat; var layer: Layer; var componentId: String? }
     struct Text: Sendable { var text: String; var at: CGPoint; var size: CGFloat; var rotation: Double; var layer: Layer; var anchor: String }
     struct RectShape: Sendable { var center: CGPoint; var size: CGSize; var rotation: Double; var layer: Layer; var componentId: String? }
+    /// A slot or opening cut through the board or panel (a panel's routed slots between its tabs).
+    struct Cutout: Sendable { var shape: PadShape; var center: CGPoint }
     struct Ratline: Sendable { var a: CGPoint; var b: CGPoint }
     /// One board of the circuit. A circuit can hold several: a panel, boards side by side, or a board
     /// mounted over another (`<mountedboard>`), which sits `gap` mm above (or below) its carrier.
@@ -132,6 +134,9 @@ struct CircuitModel: Sendable {
     var platedHoles: [PlatedHole] = []
     var vias: [Via] = []
     var holes: [Hole] = []
+    var cutouts: [Cutout] = []
+    /// Lines for the board house, not copper or ink: a panel's V-score cuts.
+    var fabPaths: [Polyline] = []
     var traces: [Segment] = []
     var silkPaths: [Polyline] = []
     var silkTexts: [Text] = []
@@ -364,6 +369,21 @@ struct CircuitModel: Sendable {
         for h in byType["pcb_hole"] ?? [] {
             holes.append(Hole(center: xy(h), diameter: CGFloat(num(h["hole_diameter"]) ?? num(h["hole_width"]) ?? 1)))
         }
+        for c in byType["pcb_cutout"] ?? [] {
+            let center = pt(c["center"]) ?? .zero
+            switch str(c["shape"]) {
+            case "circle": cutouts.append(Cutout(shape: .circle(CGFloat(num(c["radius"]) ?? 0.5)), center: center))
+            case "polygon": cutouts.append(Cutout(shape: .polygon(((c["points"] as? [[String: Any]]) ?? []).map { xy($0) }), center: .zero))
+            default:
+                cutouts.append(Cutout(shape: .rect(CGSize(width: num(c["width"]) ?? 1, height: num(c["height"]) ?? 1), rotation: num(c["rotation"]) ?? 0,
+                                                   radius: CGFloat(num(c["corner_radius"]) ?? 0)), center: center))
+            }
+        }
+        for f in byType["pcb_fabrication_note_path"] ?? [] {
+            guard f["pcb_panel_id"] != nil else { continue }  // a part's own fabrication outline is not drawn
+            let pts = ((f["route"] as? [[String: Any]]) ?? []).map { xy($0) }
+            fabPaths.append(Polyline(points: pts, width: CGFloat(num(f["stroke_width"]) ?? 0.1), layer: layer(f["layer"]), componentId: str(f["pcb_component_id"])))
+        }
         for t in byType["pcb_trace"] ?? [] {
             let route = (t["route"] as? [[String: Any]]) ?? []
             var prev: (CGPoint, Layer, CGFloat)?
@@ -434,7 +454,7 @@ struct CircuitModel: Sendable {
         }
 
         let known: Set<String> = ["pcb_board", "pcb_component", "pcb_smtpad", "pcb_plated_hole", "pcb_via", "pcb_hole", "pcb_trace", "pcb_silkscreen_path",
-                                  "pcb_silkscreen_line", "pcb_silkscreen_text", "pcb_courtyard_rect", "pcb_port", "pcb_group", "pcb_panel", "schematic_component",
+                                  "pcb_silkscreen_line", "pcb_silkscreen_text", "pcb_courtyard_rect", "pcb_port", "pcb_group", "pcb_panel", "pcb_cutout", "pcb_fabrication_note_path", "schematic_component",
                                   "schematic_port", "schematic_trace", "schematic_net_label", "schematic_text", "source_component", "source_port",
                                   "source_trace", "source_net", "source_group", "cad_component"]
         for t in byType.keys where !known.contains(t) && !t.hasSuffix("_error") && !t.hasSuffix("_warning") { unknownTypes.insert(t) }

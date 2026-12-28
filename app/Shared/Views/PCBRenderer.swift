@@ -231,6 +231,32 @@ enum PCBRenderer {
             mm.stroke(boardPath, with: .color(Theme.boardEdge.opacity(0.9)), lineWidth: width(0.15, atLeast: 1))
         }
 
+        // Slots cut through the sheet: a panel's routed lines between the tabs that hold its boards.
+        if !m.cutouts.isEmpty {
+            var slots = Path()
+            for c in m.cutouts {
+                switch c.shape {
+                case .circle(let r): slots.addEllipse(in: CGRect(x: c.center.x - r, y: c.center.y - r, width: r * 2, height: r * 2))
+                case .polygon(let pts) where pts.count > 2:
+                    slots.addLines(pts)
+                    slots.closeSubpath()
+                case .rect(let size, let rotation, let radius):
+                    let r = min(radius, min(size.width, size.height) / 2)
+                    let box = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+                    slots.addPath(Path(roundedRect: box, cornerRadius: r), transform: CGAffineTransform(translationX: c.center.x, y: c.center.y).rotated(by: rotation * .pi / 180))
+                default: break
+                }
+            }
+            mm.fill(slots, with: .color(Theme.hole))
+            mm.stroke(slots, with: .color(Theme.boardEdge.opacity(0.9)), lineWidth: width(0.1, atLeast: 0.75))
+        }
+        // Fabrication lines (a panel's V-score cuts): dashed across the sheet.
+        if !m.fabPaths.isEmpty {
+            var lines = Path()
+            for f in m.fabPaths where f.points.count > 1 { lines.addLines(f.points) }
+            mm.stroke(lines, with: .color(Theme.warning.opacity(0.9)), style: StrokeStyle(lineWidth: width(0.12, atLeast: 1), dash: [width(1, atLeast: 5), width(0.6, atLeast: 3)]))
+        }
+
         // Copper: bottom first, then top.
         for layer in [CircuitModel.Layer.bottom, .top] {
             let pl: PCBLayer = layer == .top ? .topCopper : .bottomCopper
