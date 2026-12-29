@@ -14,6 +14,8 @@ fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {
         let p = e.path();
+        // A repo left in the template folder (it was opened as a board once) is not part of the template.
+        if e.file_name() == ".git" { continue; }
         if p.is_dir() { copy_dir(&p, &to.join(e.file_name())) } else { std::fs::copy(&p, to.join(e.file_name())).map(|_| ()).unwrap() }
     }
 }

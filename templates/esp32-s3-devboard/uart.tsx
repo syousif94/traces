@@ -5,11 +5,11 @@ import { CH340C } from "./imports/CH340C"
 export const Uart = () => (
   <>
     <CH340C name="U3" pcbX={8} pcbY={-10} />
-    <capacitor name="C5" capacitance="100nF" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C1525"] }} pcbX={14.5} pcbY={-10} pcbRotation={90} />
-    <transistor name="Q1" type="npn" footprint="sot23" manufacturerPartNumber="MMBT3904" supplierPartNumbers={{ jlcpcb: ["C20526"] }} pcbX={-0.5} pcbY={-1.5} />
-    <transistor name="Q2" type="npn" footprint="sot23" manufacturerPartNumber="MMBT3904" supplierPartNumbers={{ jlcpcb: ["C20526"] }} pcbX={5.5} pcbY={-1.5} />
-    <resistor name="R6" resistance="10k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C25744"] }} pcbX={-0.5} pcbY={-4.5} />
-    <resistor name="R7" resistance="10k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C25744"] }} pcbX={5.5} pcbY={-4.5} />
+    <capacitor name="C5" capacitance="100nF" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C1525"] }} pcbX={14.5} pcbY={-10} pcbRotation={90} cadModel={{ objUrl: "models/c0402.obj" }} />
+    <transistor name="Q1" type="npn" footprint="sot23" manufacturerPartNumber="MMBT3904" supplierPartNumbers={{ jlcpcb: ["C20526"] }} pcbX={-0.5} pcbY={-1.5} cadModel={{ objUrl: "models/sot23.obj" }} />
+    <transistor name="Q2" type="npn" footprint="sot23" manufacturerPartNumber="MMBT3904" supplierPartNumbers={{ jlcpcb: ["C20526"] }} pcbX={5.5} pcbY={-1.5} cadModel={{ objUrl: "models/sot23.obj" }} />
+    <resistor name="R6" resistance="10k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C25744"] }} pcbX={-0.5} pcbY={-4.5} cadModel={{ objUrl: "models/r0402.obj" }} />
+    <resistor name="R7" resistance="10k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C25744"] }} pcbX={5.5} pcbY={-4.5} cadModel={{ objUrl: "models/r0402.obj" }} />
 
     <trace from=".U3 > .VCC" to="net.V3_3" />
     <trace from=".U3 > .V3" to="net.V3_3" />

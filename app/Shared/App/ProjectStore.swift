@@ -3,8 +3,8 @@ import Foundation
 import Observation
 
 /// Projects are plain folders. The default library is ~/Documents/Traces on the Mac and the
-/// app's Documents folder on iPhone/iPad (visible in Files). Folders opened elsewhere are remembered
-/// as security-scoped bookmarks.
+/// app's Documents folder on iPhone/iPad (visible in Files, not synced by iCloud), or there a folder
+/// chosen in Settings (`chooseLibrary`). Folders opened elsewhere are remembered as security-scoped bookmarks.
 @MainActor @Observable
 final class ProjectStore {
     struct Item: Identifiable, Hashable {
@@ -29,13 +29,59 @@ final class ProjectStore {
         }
         return url
         #else
-        return docs
+        return chosenLibrary ?? docs
         #endif
+    }
+
+    /// The app's own Documents folder: where boards go on iPhone and iPad unless a folder is chosen.
+    static var localURL: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+
+    // MARK: A chosen boards folder (iPhone and iPad)
+
+    /// iPhone and iPad keep boards in the app's own folder, which iCloud doesn't sync. A folder picked
+    /// in Settings (say iCloud Drive ▸ Documents ▸ Traces, where the Mac keeps its boards when Documents
+    /// is in iCloud) becomes the library instead: new boards go there and its boards are listed. Kept as
+    /// a bookmark; the folder's security scope is held for as long as the app runs.
+    private static let libraryBookmarkKey = "libraryFolderBookmark"
+    private static var resolvedLibrary: URL?
+    private static var triedLibrary = false
+
+    static var chosenLibrary: URL? {
+        if triedLibrary { return resolvedLibrary }
+        triedLibrary = true
+        guard let data = UserDefaults.standard.data(forKey: libraryBookmarkKey) else { return nil }
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
+              url.startAccessingSecurityScopedResource() else { return nil }
+        if stale, let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(fresh, forKey: libraryBookmarkKey)
+        }
+        resolvedLibrary = url
+        return url
+    }
+
+    /// Keep boards in `url` (a folder the user picked) from now on, or in the app's own folder again
+    /// with nil. Boards already on the device stay there and stay listed.
+    static let libraryChanged = Notification.Name("TracesLibraryChanged")
+
+    static func chooseLibrary(_ url: URL?) throws {
+        defer { NotificationCenter.default.post(name: libraryChanged, object: nil) }
+        resolvedLibrary?.stopAccessingSecurityScopedResource()
+        resolvedLibrary = nil
+        triedLibrary = false
+        guard let url else { UserDefaults.standard.removeObject(forKey: libraryBookmarkKey); return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        UserDefaults.standard.set(try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil), forKey: libraryBookmarkKey)
     }
 
     private let bookmarksKey = "externalProjectBookmarks"
 
     init() {
+        // Another folder was chosen for boards in Settings.
+        NotificationCenter.default.addObserver(forName: Self.libraryChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reload() }
+        }
         reload()
         refreshUntouched()
         seedDemo()
@@ -66,7 +112,12 @@ final class ProjectStore {
         let fm = FileManager.default
         try? fm.createDirectory(at: Self.libraryURL, withIntermediateDirectories: true)
         var out: [Item] = []
-        let dirs = (try? fm.contentsOfDirectory(at: Self.libraryURL, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        // The library, and on iPhone and iPad the boards still in the app's own folder when another is chosen.
+        var folders = [Self.libraryURL]
+        #if !os(macOS)
+        if Self.libraryURL.standardizedFileURL.path != Self.localURL.standardizedFileURL.path { folders.append(Self.localURL) }
+        #endif
+        let dirs = folders.flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey], options: [.skipsHiddenFiles])) ?? [] }
         for d in dirs where (try? d.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
             guard isProject(d) else { continue }
             out.append(Item(url: d, name: d.lastPathComponent, modified: modified(d), external: false))

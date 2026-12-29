@@ -7,8 +7,8 @@ export const UsbC = (props: { name: string; diode: string; ccA: string; ccB: str
   <>
     <TYPE_C_31_M_12 name={props.name} pcbX={props.pcbX} pcbY={props.pcbY} />
     <SS14 name={props.diode} pcbX={props.pcbX} pcbY={props.pcbY + 9} />
-    <resistor name={props.ccA} resistance="5.1k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C25905"] }} pcbX={props.pcbX - 2} pcbY={props.pcbY + 5.5} />
-    <resistor name={props.ccB} resistance="5.1k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C25905"] }} pcbX={props.pcbX + 2} pcbY={props.pcbY + 5.5} />
+    <resistor name={props.ccA} resistance="5.1k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C25905"] }} pcbX={props.pcbX - 2} pcbY={props.pcbY + 5.5} cadModel={{ objUrl: "models/r0402.obj" }} />
+    <resistor name={props.ccB} resistance="5.1k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C25905"] }} pcbX={props.pcbX + 2} pcbY={props.pcbY + 5.5} cadModel={{ objUrl: "models/r0402.obj" }} />
 
     <trace from={`.${props.name} > .VBUS1`} to={`net.${props.name}_VBUS`} />
     <trace from={`.${props.name} > .VBUS2`} to={`net.${props.name}_VBUS`} />

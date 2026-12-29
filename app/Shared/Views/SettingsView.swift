@@ -15,6 +15,16 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var webAuth
 
+    @State private var choosingLibrary = false
+    @State private var library: URL? = { () -> URL? in
+        #if os(macOS)
+        nil
+        #else
+        ProjectStore.chosenLibrary
+        #endif
+    }()
+    @State private var libraryError: String?
+
     init(doc: DocumentModel?) { self.doc = doc }
 
     var body: some View {
@@ -50,6 +60,8 @@ struct SettingsView: View {
                 }
                 #if os(macOS)
                 updateSection
+                #else
+                librarySection
                 #endif
                 Section {
                     LabeledContent("tscircuit engine", value: EngineBridge.shared.version)
@@ -71,6 +83,15 @@ struct SettingsView: View {
                 ModelPickerSheet(provider: p.id) { if p.id == "aiproxy", !hasKey(p.id) { pickedSignedOut = true } }
             }
             .sheet(item: $configuring) { ProviderSettingsSheet(provider: $0.id) }
+            #if !os(macOS)
+            .fileImporter(isPresented: $choosingLibrary, allowedContentTypes: [.folder]) { r in
+                do {
+                    try ProjectStore.chooseLibrary(try r.get())
+                    libraryError = nil
+                } catch { libraryError = error.localizedDescription }
+                library = ProjectStore.chosenLibrary
+            }
+            #endif
         }
         #if os(macOS)
         // The Settings window takes its content's smallest size and can be dragged taller.
@@ -198,6 +219,27 @@ extension SettingsView {
         if !hasKey(provider) { return provider == "aiproxy" ? "See models" : "Add a key" }
         return "Choose a model"
     }
+
+    #if !os(macOS)
+    /// Where boards are kept on iPhone and iPad: the app's own folder, or one the user picks (iCloud Drive).
+    @ViewBuilder var librarySection: some View {
+        Section {
+            LabeledContent("Folder", value: library.map(\.lastPathComponent) ?? (UIDevice.current.userInterfaceIdiom == .pad ? "On this iPad" : "On this iPhone"))
+            Button("Choose Folder…") { choosingLibrary = true }
+            if library != nil {
+                Button("Keep Boards on This Device") {
+                    try? ProjectStore.chooseLibrary(nil)
+                    library = ProjectStore.chosenLibrary
+                }
+            }
+            if let e = libraryError { Text(e).font(.footnote).foregroundStyle(.red) }
+        } header: { Text("Boards") } footer: {
+            Text(library == nil
+                 ? "Boards are kept in Traces' own folder on this device, which iCloud doesn't sync. To share them with your Mac, choose a folder in iCloud Drive: the Mac keeps its boards in Documents ▸ Traces."
+                 : "New boards go in this folder and its boards are on the start page. Boards made on this device before stay here and stay listed.")
+        }
+    }
+    #endif
 
     /// The model the agent hands a drawing to when it needs a part's 3D model made.
     @ViewBuilder var modelerSection: some View {

@@ -4,10 +4,10 @@ import { AMS1117_3_3 } from "./imports/AMS1117_3_3"
 export const Power = () => (
   <>
     <AMS1117_3_3 name="U2" pcbX={-8} pcbY={-10} />
-    <capacitor name="C1" capacitance="10uF" footprint="0603" supplierPartNumbers={{ jlcpcb: ["C19702"] }} pcbX={-14.5} pcbY={-10} pcbRotation={90} />
-    <capacitor name="C2" capacitance="22uF" footprint="0805" supplierPartNumbers={{ jlcpcb: ["C45783"] }} pcbX={-1.5} pcbY={-10} pcbRotation={90} />
-    <led name="LED1" color="green" footprint="0603" supplierPartNumbers={{ jlcpcb: ["C72043"] }} pcbX={-4.5} pcbY={-2} />
-    <resistor name="R5" resistance="1k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C11702"] }} pcbX={-4.5} pcbY={-4.5} />
+    <capacitor name="C1" capacitance="10uF" footprint="0603" supplierPartNumbers={{ jlcpcb: ["C19702"] }} pcbX={-14.5} pcbY={-10} pcbRotation={90} cadModel={{ objUrl: "models/c0603.obj" }} />
+    <capacitor name="C2" capacitance="22uF" footprint="0805" supplierPartNumbers={{ jlcpcb: ["C45783"] }} pcbX={-1.5} pcbY={-10} pcbRotation={90} cadModel={{ objUrl: "models/c0805.obj" }} />
+    <led name="LED1" color="green" footprint="0603" supplierPartNumbers={{ jlcpcb: ["C72043"] }} pcbX={-4.5} pcbY={-2} cadModel={{ objUrl: "models/led0603.obj" }} />
+    <resistor name="R5" resistance="1k" footprint="0402" supplierPartNumbers={{ jlcpcb: ["C11702"] }} pcbX={-4.5} pcbY={-4.5} cadModel={{ objUrl: "models/r0402.obj" }} />
 
     <trace from=".U2 > .VIN" to="net.V5" />
     <trace from=".U2 > .VOUT1" to="net.V3_3" />
