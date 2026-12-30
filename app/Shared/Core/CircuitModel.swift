@@ -508,6 +508,63 @@ extension CircuitModel {
     }
 }
 
+extension CircuitModel {
+    /// The copper of one side of one board as a single outline in mm.
+    struct Copper { var board: Int; var layer: Layer; var path: CGPath }
+
+    /// Traces and vias for the 3D views, a side of a board at a time: the traces drawn with round
+    /// ends and corners and merged into one outline, so bends have no notches, ends meet their vias
+    /// and nothing overlaps (separate slabs per segment showed gaps at every corner and flickered
+    /// where they crossed). Vias are rings on both sides with the hole left open.
+    var copper: [Copper] {
+        struct Key: Hashable { var board: Int; var layer: Layer }
+        var lines: [Key: [CGFloat: CGMutablePath]] = [:]
+        var order: [Key] = []
+        var last: [Key: CGPoint] = [:]
+        for s in traces {
+            let key = Key(board: min(s.board, boards.count - 1), layer: s.layer)
+            if lines[key] == nil { order.append(key) }
+            let path = lines[key, default: [:]][s.width] ?? CGMutablePath()
+            // A segment that starts where the last one ended carries on its line (a round join).
+            if let end = last[key], abs(end.x - s.a.x) < 1e-6, abs(end.y - s.a.y) < 1e-6, !path.isEmpty, path.currentPoint == end { path.addLine(to: s.b) }
+            else { path.move(to: s.a); path.addLine(to: s.b) }
+            lines[key, default: [:]][s.width] = path
+            last[key] = s.b
+        }
+        // A via belongs to the board whose trace ends on it, else to the first board it lies on.
+        func board(of v: Via) -> Int {
+            let near = max(v.outer / 2, 0.05)
+            if let s = traces.first(where: { hypot($0.a.x - v.center.x, $0.a.y - v.center.y) < near || hypot($0.b.x - v.center.x, $0.b.y - v.center.y) < near }) { return min(s.board, boards.count - 1) }
+            return boards.firstIndex { $0.rect.contains(v.center) } ?? 0
+        }
+        var rings: [Int: [Via]] = [:]
+        for v in vias { rings[board(of: v), default: []].append(v) }
+        for b in rings.keys.sorted() {
+            for layer in [Layer.top, .bottom] where lines[Key(board: b, layer: layer)] == nil {
+                order.append(Key(board: b, layer: layer))
+                lines[Key(board: b, layer: layer)] = [:]
+            }
+        }
+        return order.compactMap { key in
+            let all = CGMutablePath()
+            for (width, path) in lines[key] ?? [:] {
+                all.addPath(path.copy(strokingWithWidth: max(width, 0.02), lineCap: .round, lineJoin: .round, miterLimit: 1))
+            }
+            var holes: CGMutablePath?
+            for v in rings[key.board] ?? [] {
+                all.addEllipse(in: CGRect(x: v.center.x - v.outer / 2, y: v.center.y - v.outer / 2, width: v.outer, height: v.outer))
+                guard v.hole > 0, v.hole < v.outer else { continue }
+                if holes == nil { holes = CGMutablePath() }
+                holes?.addEllipse(in: CGRect(x: v.center.x - v.hole / 2, y: v.center.y - v.hole / 2, width: v.hole, height: v.hole))
+            }
+            guard !all.isEmpty else { return nil }
+            var merged = all.normalized(using: .winding)
+            if let holes { merged = merged.subtracting(holes.normalized(using: .winding)) }
+            return merged.isEmpty ? nil : Copper(board: key.board, layer: key.layer, path: merged)
+        }
+    }
+}
+
 extension CircuitModel.PadShape {
     var isPolygon: Bool { if case .polygon = self { true } else { false } }
 }

@@ -162,9 +162,9 @@ pub fn registry() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "render_snapshot",
-            description: "Render a view of the latest compile to an image so you can check the board visually. `highlight` lists component names to outline.",
+            description: "Render a view of the latest compile to an image so you can check the board visually. `pcb` and `schematic` are the flat views; `3d` is the 3D view from the front right (parts' models, copper and pads on the board), `3d_back` the same from behind and `3d_bottom` the underside. `highlight` lists component names to outline (flat views only).",
             schema: obj(
-                json!({"view": {"type": "string", "enum": ["pcb", "schematic"]}, "highlight": {"type": "array", "items": {"type": "string"}}}),
+                json!({"view": {"type": "string", "enum": ["pcb", "schematic", "3d", "3d_back", "3d_bottom"]}, "highlight": {"type": "array", "items": {"type": "string"}}}),
                 &["view"],
             ),
             class: Read,

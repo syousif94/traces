@@ -251,7 +251,9 @@ final class ProjectStore {
     // MARK: Boards that are still the template
 
     /// The demo board as releases before the stamp shipped it: boards made then carry no stamp.
-    private static let earlierDemoHashes: Set<String> = ["a8a16ecd16d181fb1d91b5da9f7d47807637e0a1105119abc9d35a258e4b97f6"]
+    /// The second is the demo with real parts and notes, before its parts had 3D models.
+    private static let earlierDemoHashes: Set<String> = ["a8a16ecd16d181fb1d91b5da9f7d47807637e0a1105119abc9d35a258e4b97f6",
+                                                         "510882dcaac730c0e23ad0030d034b90da82d395a1ca03c6f872913824b0e01e"]
 
     /// A board in the library that is still exactly the template it was made from (no edits, no
     /// chats) is replaced with the template this version ships, so the example keeps up with the app.

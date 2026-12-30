@@ -88,15 +88,12 @@ struct Board3DView: View {
             e.position = [Float(p.center.x) * s, y(p.board, p.layer, 0.04), -Float(p.center.y) * s]
             root.addChild(e)
         }
-        for seg in m.traces {
-            let dx = Float(seg.b.x - seg.a.x), dy = Float(seg.b.y - seg.a.y)
-            let len = (dx * dx + dy * dy).squareRoot()
-            guard len > 0.001 else { continue }
-            let e = ModelEntity(mesh: cube, materials: [mat(seg.layer == .top ? 0xD08770 : 0x81A1C1, rough: 0.4, metal: true)])
-            e.scale = [len * s, 0.035 * s, Float(seg.width) * s]
-            e.position = [Float(seg.a.x + seg.b.x) / 2 * s, y(seg.board, seg.layer, 0.036), -Float(seg.a.y + seg.b.y) / 2 * s]
-            e.orientation = simd_quatf(angle: atan2(dy, dx), axis: [0, 1, 0])
+        // Traces and vias: one mesh a side of each board (round ends and corners, nothing overlapping).
+        for (c, mesh) in copperMeshes(m, scale: s) {
+            let e = ModelEntity(mesh: mesh, materials: [mat(c.layer == .top ? 0xD08770 : 0x81A1C1, rough: 0.4, metal: true)])
+            e.orientation = simd_quatf(angle: -.pi / 2, axis: [1, 0, 0])  // drawn in x/y, laid flat: +y of the board is −z
             root.addChild(e)
+            e.position.y += y(c.board, c.layer, 0.036) - e.visualBounds(relativeTo: root).center.y
         }
         for c in m.components {
             // The part's real model, when it has one and it is loaded.
@@ -137,6 +134,21 @@ struct Board3DView: View {
         return mesh
     }
 
+    /// The copper of each side as a mesh, kept until the circuit changes.
+    @MainActor private static var copper: (revision: UUID?, meshes: [(CircuitModel.Copper, MeshResource)]) = (nil, [])
+    @MainActor private static func copperMeshes(_ m: CircuitModel, scale s: Float) -> [(CircuitModel.Copper, MeshResource)] {
+        if m.revision != nil, copper.revision == m.revision { return copper.meshes }
+        var options = MeshResource.ShapeExtrusionOptions()
+        options.extrusionMethod = .linear(depth: 0.035 * s)
+        var scale = CGAffineTransform(scaleX: CGFloat(s), y: CGFloat(s))
+        let meshes = m.copper.compactMap { c -> (CircuitModel.Copper, MeshResource)? in
+            guard let scaled = c.path.copy(using: &scale), let mesh = try? MeshResource(extruding: Path(scaled), extrusionOptions: options) else { return nil }
+            return (c, mesh)
+        }
+        copper = (m.revision, meshes)
+        return meshes
+    }
+
     @MainActor private static let unitCube = MeshResource.generateBox(size: 1)
     @MainActor private static var materials: [String: SimpleMaterial] = [:]
 
@@ -145,6 +157,8 @@ struct Board3DView: View {
 
 #if os(macOS)
 typealias PlatformColor = NSColor
+typealias PlatformBezierPath = NSBezierPath
 #else
 typealias PlatformColor = UIColor
+typealias PlatformBezierPath = UIBezierPath
 #endif

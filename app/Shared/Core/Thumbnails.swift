@@ -85,13 +85,21 @@ enum Thumbnails {
         }
     }
 
-    private nonisolated static func render(_ model: CircuitModel, models: [String: String]) -> Data? {
-        let (scene, camera) = scene(for: model, models: models)
+    /// Where a 3D picture is taken from: the start page's three-quarter view from the front right,
+    /// the same from behind, or the underside.
+    enum View3D: Sendable { case front, back, bottom }
+
+    /// A 3D picture of the board as a PNG: the start page's (clear behind the board), and the
+    /// agent's `render_snapshot` of a "3d" view (larger, on the 3D view's canvas colour).
+    nonisolated static func render(_ model: CircuitModel, models: [String: String], view: View3D = .front,
+                                   size: CGSize = CGSize(width: 480, height: 360), background: PlatformColor? = nil) -> Data? {
+        let (scene, camera) = scene(for: model, models: models, view: view)
+        if let background { scene.background.contents = background }
         let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
         renderer.scene = scene
         renderer.pointOfView = camera
         renderer.autoenablesDefaultLighting = false
-        let img = renderer.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X)
+        let img = renderer.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
         #if os(macOS)
         guard let tiff = img.tiffRepresentation else { return nil }
         return NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
@@ -100,8 +108,14 @@ enum Thumbnails {
         #endif
     }
 
+    private nonisolated static func bezier(_ path: CGPath, flatness: CGFloat) -> PlatformBezierPath {
+        let b = PlatformBezierPath(cgPath: path)
+        b.flatness = flatness
+        return b
+    }
+
     /// Board, copper, pads and component bodies in mm, board centre at the origin, +y up the board.
-    nonisolated static func scene(for m: CircuitModel, models: [String: String] = [:]) -> (SCNScene, SCNNode) {
+    nonisolated static func scene(for m: CircuitModel, models: [String: String] = [:], view: View3D = .front) -> (SCNScene, SCNNode) {
         let scene = SCNScene()
         scene.background.contents = PlatformColor.clear
         let root = SCNNode()
@@ -132,12 +146,7 @@ enum Thumbnails {
         }
         // A panel's sheet with its slots, under the boards.
         if let path = m.sheetPath {
-            #if os(macOS)
-            let outline = NSBezierPath(cgPath: path)
-            #else
-            let outline = UIBezierPath(cgPath: path)
-            #endif
-            outline.flatness = 0.05
+            let outline = bezier(path, flatness: 0.05)
             let shape = SCNShape(path: outline, extrusionDepth: CGFloat(m.boardThickness) - 0.06)
             shape.materials = [material(0x1F2A25)]
             let node = SCNNode(geometry: shape)
@@ -146,14 +155,14 @@ enum Thumbnails {
             root.addChildNode(node)
         }
         let copper = material(0xD08770, metal: true), copperB = material(0x81A1C1, metal: true), padMat = material(0xE5C07B, metal: true)
-        for s in m.traces {
-            let dx = s.b.x - s.a.x, dy = s.b.y - s.a.y
-            let len = (dx * dx + dy * dy).squareRoot()
-            guard len > 0.001 else { continue }
-            let half = CGPoint(x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2)
-            let n = box(len, 0.035, s.width, s.layer == .top ? copper : copperB, at: at(half, y(s.board, s.layer, 0.04)))
-            n.eulerAngles = vec(0, atan2(dy, dx), 0)
-            root.addChildNode(n)
+        // Traces and vias: one shape a side of each board (round ends and corners, nothing overlapping).
+        for copperSide in m.copper {
+            let shape = SCNShape(path: bezier(copperSide.path, flatness: 0.01), extrusionDepth: 0.035)
+            shape.materials = [copperSide.layer == .top ? copper : copperB]
+            let node = SCNNode(geometry: shape)
+            node.eulerAngles = vec(-.pi / 2, 0, 0)
+            node.position = vec(-c.x, y(copperSide.board, copperSide.layer, 0.04) - mid, c.y)
+            root.addChildNode(node)
         }
         for p in m.pads {
             let size: CGSize
@@ -190,7 +199,7 @@ enum Thumbnails {
             root.addChildNode(n)
         }
 
-        // Three-quarter view from the front right, framing the board.
+        // Three-quarter view from the front right, framing the board (or from behind, or of the underside).
         let camera = SCNNode()
         camera.camera = SCNCamera()
         camera.camera?.fieldOfView = 30
@@ -198,7 +207,11 @@ enum Thumbnails {
         let dist = span / 2 / tan(15 * .pi / 180) * 0.9
         camera.camera?.zNear = Double(dist) * 0.05
         camera.camera?.zFar = Double(dist) * 4
-        camera.position = vec(dist * 0.42, dist * 0.68, dist * 0.6)
+        switch view {
+        case .front: camera.position = vec(dist * 0.42, dist * 0.68, dist * 0.6)
+        case .back: camera.position = vec(-dist * 0.42, dist * 0.68, -dist * 0.6)
+        case .bottom: camera.position = vec(dist * 0.42, -dist * 0.68, dist * 0.6)
+        }
         camera.look(at: vec(0, 0, 0))
         scene.rootNode.addChildNode(camera)
         let light = SCNNode()

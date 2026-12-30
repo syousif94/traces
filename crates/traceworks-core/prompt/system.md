@@ -64,6 +64,8 @@ Several boards in one project
 ## 3D models of parts
 
 The 3D view shows a part's real model when it has one, and a plain box when it has none.
+Look at it with render_snapshot `3d` (`3d_back` from behind, `3d_bottom` for the underside), e.g. to check
+that a model sits on its pads the right way round.
 
 - Library parts (JLCPCB imports) carry theirs already: `cadModel={{ objUrl: "https://modelcdn.tscircuit.com/…" }}`.
 - To give any other part a model, or replace one, put `cadModel={{ objUrl: "models/<name>.obj" }}` on it, a file in the project. Make the file with `make_model` (you give the shapes: do this when you know the dimensions, e.g. a standard package or after reading the datasheet's drawing) or `generate_model` (a second model reads the drawing and builds it: use it for parts with an involved shape, such as connectors, switches, modules and displays, or when the user asks for the model to be generated from a drawing).

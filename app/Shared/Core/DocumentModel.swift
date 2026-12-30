@@ -478,7 +478,13 @@ final class DocumentModel {
     }
 
     func renderSnapshot(view: String, highlight: [String]) -> Data? {
-        Snapshot.png(model: circuit, view: view, highlight: highlight, layers: layerVisible)
+        // The 3D views are drawn as the start page's pictures are (SceneKit, off screen).
+        let views: [String: Thumbnails.View3D] = ["3d": .front, "3d_back": .back, "3d_bottom": .bottom]
+        if let angle = views[view] {
+            guard !circuit.isEmpty else { return nil }
+            return Thumbnails.render(circuit, models: modelKeys, view: angle, size: CGSize(width: 1200, height: 860), background: PlatformColor(Palette.threeD.canvas))
+        }
+        return Snapshot.png(model: circuit, view: view, highlight: highlight, layers: layerVisible)
     }
 
     // MARK: Selection & placement
