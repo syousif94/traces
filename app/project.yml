@@ -59,9 +59,11 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         # SelfStore archives with Xcode's automatic signing, which needs a team (else it re-signs the app itself).
         DEVELOPMENT_TEAM: 5E7D5R7C83
-        # Push: AI Proxy says when a reply that finished while the app was away is ready.
+        # Push: AI Proxy says when a reply that finished while the app was away is ready. iCloud: the
+        # app's container (iCloud Drive ▸ Traces), where boards are kept (`ProjectStore.iCloudLibrary`).
+        # Both need Xcode's signing in SelfStore; its own re-signer drops the iCloud container.
         CODE_SIGN_ENTITLEMENTS: iOS/Traces.entitlements
-        # The rest of Info.plist is generated; this file only adds the remote-notification background mode
+        # The rest of Info.plist is generated; this file only adds the remote-notification background mode, the iCloud Drive folder (NSUbiquitousContainers)
         # and the traces:// URL scheme (the sign-in email's "Open Traces" button).
         INFOPLIST_FILE: iOS/Info.plist
         INFOPLIST_KEY_UIFileSharingEnabled: YES

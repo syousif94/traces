@@ -223,20 +223,23 @@ extension SettingsView {
     #if !os(macOS)
     /// Where boards are kept on iPhone and iPad: the app's own folder, or one the user picks (iCloud Drive).
     @ViewBuilder var librarySection: some View {
+        let iCloud = ProjectStore.iCloudLibrary != nil
         Section {
-            LabeledContent("Folder", value: library.map(\.lastPathComponent) ?? (UIDevice.current.userInterfaceIdiom == .pad ? "On this iPad" : "On this iPhone"))
+            LabeledContent("Folder", value: library.map(\.lastPathComponent) ?? (iCloud ? "iCloud Drive ▸ Traces" : UIDevice.current.userInterfaceIdiom == .pad ? "On this iPad" : "On this iPhone"))
             Button("Choose Folder…") { choosingLibrary = true }
             if library != nil {
-                Button("Keep Boards on This Device") {
+                Button(iCloud ? "Keep Boards in iCloud Drive ▸ Traces" : "Keep Boards on This Device") {
                     try? ProjectStore.chooseLibrary(nil)
                     library = ProjectStore.chosenLibrary
                 }
             }
             if let e = libraryError { Text(e).font(.footnote).foregroundStyle(.red) }
         } header: { Text("Boards") } footer: {
-            Text(library == nil
-                 ? "Boards are kept in Traces' own folder on this device, which iCloud doesn't sync. To share them with your Mac, choose a folder in iCloud Drive: the Mac keeps its boards in Documents ▸ Traces."
-                 : "New boards go in this folder and its boards are on the start page. Boards made on this device before stay here and stay listed.")
+            Text(library != nil
+                 ? "New boards go in this folder and its boards are on the start page. Boards made on this device before stay here and stay listed."
+                 : iCloud
+                 ? "Boards are kept in iCloud Drive ▸ Traces, which syncs with your other devices. Traces on the Mac lists them beside its own."
+                 : "iCloud Drive is off, so boards are kept in Traces' own folder on this device, which iCloud doesn't sync. To share them with your Mac, turn on iCloud Drive or choose a folder.")
         }
     }
     #endif

@@ -2,9 +2,10 @@ import CryptoKit
 import Foundation
 import Observation
 
-/// Projects are plain folders. The default library is ~/Documents/Traces on the Mac and the
-/// app's Documents folder on iPhone/iPad (visible in Files, not synced by iCloud), or there a folder
-/// chosen in Settings (`chooseLibrary`). Folders opened elsewhere are remembered as security-scoped bookmarks.
+/// Projects are plain folders. The default library is ~/Documents/Traces on the Mac. On iPhone/iPad it is
+/// the app's iCloud Drive folder (`iCloudLibrary`: iCloud Drive ▸ Traces, which the Mac lists too), the app's
+/// own Documents folder when iCloud is off (visible in Files, not synced), or a folder chosen in Settings
+/// (`chooseLibrary`). Folders opened elsewhere are remembered as security-scoped bookmarks.
 @MainActor @Observable
 final class ProjectStore {
     struct Item: Identifiable, Hashable {
@@ -29,9 +30,64 @@ final class ProjectStore {
         }
         return url
         #else
-        return chosenLibrary ?? docs
+        return chosenLibrary ?? iCloudLibrary ?? docs
         #endif
     }
+
+    // MARK: The app's iCloud Drive folder
+
+    /// The app's iCloud container (the iPhone and iPad apps carry its entitlement; the Mac app is signed
+    /// without a profile and can't).
+    static let iCloudContainer = "iCloud.com.sammy.traceworks"
+
+    #if os(macOS)
+    /// The container's Documents folder as iCloud Drive keeps it on this Mac (iCloud Drive ▸ Traces):
+    /// boards made on the iPhone and iPad. Nil until one of them has made it.
+    static var iCloudLibrary: URL? {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Mobile Documents/\(iCloudContainer.replacingOccurrences(of: ".", with: "~"))/Documents", isDirectory: true)
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &dir) && dir.boolValue ? url : nil
+    }
+    #else
+    /// The container's Documents folder (iCloud Drive ▸ Traces), once iCloud has answered: nil before
+    /// that, with iCloud Drive off, and in a build signed without the entitlement.
+    private(set) static var iCloudLibrary: URL?
+    private static var askedICloud = false
+
+    /// Ask iCloud for the container, off the main thread (the first call can take a while). When it
+    /// answers, the folder becomes the library and the boards in the app's own folder move into it.
+    private static func findICloudLibrary() {
+        guard !askedICloud else { return }
+        askedICloud = true
+        let container = iCloudContainer
+        Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            guard let docs = fm.url(forUbiquityContainerIdentifier: container)?.appendingPathComponent("Documents", isDirectory: true) else { return }
+            try? fm.createDirectory(at: docs, withIntermediateDirectories: true)
+            await MainActor.run {
+                iCloudLibrary = docs
+                moveLocalBoards(to: docs)
+                NotificationCenter.default.post(name: libraryChanged, object: nil)
+            }
+        }
+    }
+
+    /// Boards made before the app had an iCloud folder go into it, so the Mac sees them. Left where they
+    /// are: a board that is open, one whose name is taken there, and all of them when a folder was chosen.
+    private static func moveLocalBoards(to library: URL) {
+        guard chosenLibrary == nil else { return }
+        let fm = FileManager.default
+        let open = Set(AppRouter.shared.documents.map { $0.url.standardizedFileURL.path })
+        let dirs = (try? fm.contentsOfDirectory(at: localURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        for d in dirs where (try? d.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            guard isProject(d), !open.contains(d.standardizedFileURL.path) else { continue }
+            let dest = library.appendingPathComponent(d.lastPathComponent, isDirectory: true)
+            guard !fm.fileExists(atPath: dest.path) else { continue }
+            try? fm.moveItem(at: d, to: dest)
+        }
+    }
+    #endif
 
     /// The app's own Documents folder: where boards go on iPhone and iPad unless a folder is chosen.
     static var localURL: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
@@ -82,6 +138,9 @@ final class ProjectStore {
         NotificationCenter.default.addObserver(forName: Self.libraryChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reload() }
         }
+        #if !os(macOS)
+        Self.findICloudLibrary()
+        #endif
         reload()
         refreshUntouched()
         seedDemo()
@@ -114,12 +173,18 @@ final class ProjectStore {
         var out: [Item] = []
         // The library, and on iPhone and iPad the boards still in the app's own folder when another is chosen.
         var folders = [Self.libraryURL]
-        #if !os(macOS)
+        #if os(macOS)
+        // Boards made on the iPhone and iPad, in the app's iCloud Drive folder.
+        if let cloud = Self.iCloudLibrary { folders.append(cloud) }
+        #else
         if Self.libraryURL.standardizedFileURL.path != Self.localURL.standardizedFileURL.path { folders.append(Self.localURL) }
         #endif
+        let cloud = Self.iCloudLibrary?.standardizedFileURL.path
         let dirs = folders.flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey], options: [.skipsHiddenFiles])) ?? [] }
         for d in dirs where (try? d.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            guard isProject(d) else { continue }
+            guard Self.isProject(d) else { continue }
+            // A board another device made or changed: have iCloud bring its files down.
+            if let cloud, d.standardizedFileURL.path.hasPrefix(cloud + "/") { try? fm.startDownloadingUbiquitousItem(at: d) }
             out.append(Item(url: d, name: d.lastPathComponent, modified: modified(d), external: false))
         }
         for b in bookmarks() {
@@ -131,7 +196,7 @@ final class ProjectStore {
         items = out.sorted { $0.modified > $1.modified }
     }
 
-    private func isProject(_ d: URL) -> Bool {
+    private static func isProject(_ d: URL) -> Bool {
         let fm = FileManager.default
         return ["index.tsx", "index.circuit.tsx", "package.json"].contains { fm.fileExists(atPath: d.appendingPathComponent($0).path) }
     }
