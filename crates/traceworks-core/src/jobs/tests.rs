@@ -140,7 +140,7 @@ fn words(text: &str) -> String {
 }
 
 fn config(api: &str, background: bool) -> ModelConfig {
-    ModelConfig { provider: "openrouter".into(), base_url: api.into(), model: "x/y".into(), api_key: "sk-aip-test".into(), vision: false, effort: String::new(), background }
+    ModelConfig { provider: "openrouter".into(), base_url: api.into(), model: "x/y".into(), api_key: "sk-aip-test".into(), vision: false, effort: String::new(), background, compact_model: String::new(), context_window: 0 }
 }
 
 /// Every tool answers "fine".

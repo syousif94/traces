@@ -504,6 +504,11 @@ struct StudioWorkspace: View {
             .clipShape(SidesClip())
             .padding(.horizontal, -margin)
             .frame(height: dockHeight)
+            // The panels' headers drag up and down like the top edge and the bar (`dockGrip()`).
+            .environment(\.dockGrip, DockGrip(changed: dockResize, ended: dockSettle, cancelled: {
+                dockStart = nil
+                if dockDrag != 0 { withAnimation(.spring(duration: 0.35)) { dockDrag = 0 } }
+            }))
             .overlay(alignment: .top) { dockHandle.offset(y: -13) }
             .padding(margin)
             .offset(y: dockOffset)
@@ -744,6 +749,58 @@ struct HoverChat<Panel: View>: View {
                 }
                 .onEnded { _ in dragStart = nil; settle() })
     }
+}
+
+/// The bottom panels' resize, handed down to the panels so their headers drag like the dock's top edge.
+struct DockGrip {
+    var changed: (DragGesture.Value) -> Void
+    var ended: (DragGesture.Value) -> Void
+    /// The system took the drag away without ending it.
+    var cancelled: () -> Void
+}
+
+extension EnvironmentValues {
+    /// Set on the bottom dock's panels only: nil anywhere else, where headers don't drag.
+    @Entry var dockGrip: DockGrip? = nil
+}
+
+/// A panel header in the bottom dock: a drag up or down on it resizes the panels (down far enough puts them
+/// away), as the bar above does. Sideways drags are left to the row's paging and taps to the header's buttons;
+/// a drag that started on a button doesn't run it. (Same modifier in Nurby's StudioView.)
+private struct DockGripModifier: ViewModifier {
+    @Environment(\.dockGrip) private var grip
+    @State private var axis: Axis?
+    @GestureState private var dragging = false
+
+    func body(content: Content) -> some View {
+        content
+            .disabled(axis == .vertical)
+            .contentShape(.rect)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .updating($dragging) { _, on, _ in on = true }
+                    .onChanged { v in
+                        if axis == nil { axis = abs(v.translation.height) > abs(v.translation.width) ? .vertical : .horizontal }
+                        if axis == .vertical { grip?.changed(v) }
+                    }
+                    .onEnded { v in
+                        if axis == .vertical { grip?.ended(v) }
+                        axis = nil
+                    },
+                isEnabled: grip != nil)
+            .onChange(of: dragging) { _, on in
+                guard !on else { return }
+                // Ended without `onEnded` (the system took the touch): let go.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    if !dragging, axis != nil { axis = nil; grip?.cancelled() }
+                }
+            }
+    }
+}
+
+extension View {
+    /// Makes a panel's header a handle for the bottom dock's height (no effect outside the dock).
+    func dockGrip() -> some View { modifier(DockGripModifier()) }
 }
 
 /// The grabbers' haptics: a firm tap when one is picked up, a tick when it reaches either end.

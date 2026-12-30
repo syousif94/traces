@@ -16,7 +16,7 @@ struct SelectedPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            header
+            header.padding(.top, 16).dockGrip().padding(.top, -16)
             let parts = parts
             if parts.isEmpty {
                 // Scrolls when the panel is too short for it.

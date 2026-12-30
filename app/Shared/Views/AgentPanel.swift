@@ -124,6 +124,8 @@ struct AgentPanel: View {
         .glassEffect(in: .capsule)
         .tint(.primary)
         .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 4)
+        // Docked along the bottom, the header and the margin around it drag up and down to resize the panels.
+        .dockGrip()
         .onAppear { session.refreshChats() }
     }
 

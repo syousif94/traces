@@ -144,7 +144,7 @@ impl ManagerHost for App {
         json!([{"id": "cheap", "name": "Cheap Worker", "input": 0.1, "output": 0.5, "vision": false}]).to_string()
     }
     fn model_config(&self, id: String) -> Option<ModelConfig> {
-        (id == "cheap").then(|| ModelConfig { provider: "openrouter".into(), base_url: format!("{}/api/v1", self.worker_base), model: "cheap/worker".into(), api_key: "k".into(), vision: false, effort: String::new(), background: false })
+        (id == "cheap").then(|| ModelConfig { provider: "openrouter".into(), base_url: format!("{}/api/v1", self.worker_base), model: "cheap/worker".into(), api_key: "k".into(), vision: false, effort: String::new(), background: false, compact_model: String::new(), context_window: 0 })
     }
 }
 
@@ -187,7 +187,7 @@ fn manager_delegates_reviews_and_keeps_state() {
     ]);
 
     let app = Arc::new(App { project: Mutex::new(None), path: board.to_string_lossy().into_owned(), worker_base });
-    let config = ModelConfig { provider: "anthropic".into(), base_url: manager_base, model: "claude-fable-5-2".into(), api_key: "k".into(), vision: true, effort: "high".into(), background: false };
+    let config = ModelConfig { provider: "anthropic".into(), base_url: manager_base, model: "claude-fable-5-2".into(), api_key: "k".into(), vision: true, effort: "high".into(), background: false, compact_model: String::new(), context_window: 0 };
     let manager = Manager::new(state.to_string_lossy().into_owned(), config);
     let events = Arc::new(Events(Mutex::new(Vec::new())));
     let summary = manager.run_turn("Add a spare constant to the dev board".into(), "home screen: no board is open".into(), app.clone(), events.clone()).unwrap();

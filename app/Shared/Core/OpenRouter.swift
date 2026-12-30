@@ -10,6 +10,8 @@ enum OpenRouter {
         let name: String
         let acceptsImages: Bool
         let price: Price?
+        /// How many tokens the model takes in, when the list says (auto-compaction's threshold).
+        var contextLength: Int? = nil
 
         /// "Claude Sonnet 5.5" rather than "Anthropic: Claude Sonnet 5.5".
         var shortName: String { name.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? name }
@@ -18,6 +20,7 @@ enum OpenRouter {
     private struct Listed: Decodable {
         let id: String
         let name: String
+        let context_length: Int?
         let supported_parameters: [String]?
         let architecture: Architecture?
         let pricing: Pricing?
@@ -55,7 +58,7 @@ enum OpenRouter {
         }
         return try JSONDecoder().decode(List.self, from: data).data
             .filter { $0.supported_parameters?.contains("tools") ?? false }
-            .map { Model(id: $0.id, name: $0.name, acceptsImages: $0.architecture?.input_modalities?.contains("image") ?? false, price: $0.price) }
+            .map { Model(id: $0.id, name: $0.name, acceptsImages: $0.architecture?.input_modalities?.contains("image") ?? false, price: $0.price, contextLength: $0.context_length) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 

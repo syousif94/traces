@@ -302,6 +302,8 @@ struct ModelPickerSheet: View {
     let provider: String
     /// Called when a Traces AI model is picked, before the sheet closes.
     var picked: () -> Void = {}
+    /// Picks the provider's compaction model (what writes the summary of a long chat) instead of its chat model.
+    var compaction = false
     @Bindable var settings = AppSettings.shared
     @State private var search = ""
     @Environment(\.dismiss) private var dismiss
@@ -310,8 +312,8 @@ struct ModelPickerSheet: View {
         NavigationStack {
             Group {
                 switch provider {
-                case "aiproxy": OpenRouterModelList(settings: settings, aiProxy: true, picked: picked)
-                case "openrouter": OpenRouterModelList(settings: settings)
+                case "aiproxy": OpenRouterModelList(settings: settings, aiProxy: true, compaction: compaction, picked: picked)
+                case "openrouter": OpenRouterModelList(settings: settings, compaction: compaction)
                 default: list
                 }
             }
@@ -331,14 +333,18 @@ struct ModelPickerSheet: View {
         let all: [(id: String, name: String)] = openAI ? settings.openAIModels.map { ($0.id, $0.name) } : Price.claudeModels
         let q = search.trimmingCharacters(in: .whitespaces)
         let shown = q.isEmpty ? all : all.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q) }
-        let chosen = settings.model(provider: provider)
+        let chosen = compaction ? settings.compactModel(provider: provider) : settings.model(provider: provider)
         return List {
+            if compaction {
+                Section { SameAsChatRow(selected: chosen.isEmpty) { settings.setCompactModel("", provider: provider); dismiss() } }
+            }
             Section {
                 if openAI, let e = settings.openAIError { Text(e).foregroundStyle(.red).font(.footnote) }
                 else if all.isEmpty { HStack { ProgressView(); Text("Loading models…").foregroundStyle(.secondary) } }
                 ForEach(shown, id: \.id) { m in
                     Button {
-                        if openAI { settings.openAIModel = m.id } else { settings.anthropicModel = m.id }
+                        if compaction { settings.setCompactModel(m.id, provider: provider) }
+                        else if openAI { settings.openAIModel = m.id } else { settings.anthropicModel = m.id }
                         dismiss()
                     } label: {
                         HStack {
@@ -358,7 +364,7 @@ struct ModelPickerSheet: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { FloatingSearch(text: $search, prompt: "Search models") }
-        .navigationTitle(openAI ? "OpenAI model" : "Anthropic model")
+        .navigationTitle(compaction ? "Compaction model" : openAI ? "OpenAI model" : "Anthropic model")
         .task { if openAI { await settings.loadOpenAIModels() } }
     }
 }
@@ -370,6 +376,7 @@ struct ProviderSettingsSheet: View {
     @Bindable var settings = AppSettings.shared
     @Bindable var proxy = AIProxy.shared
     @State private var showManage = false
+    @State private var pickingCompactor = false
     @Environment(\.dismiss) private var dismiss
 
     private var title: String { SettingsView.providers.first { $0.id == provider }?.title ?? provider }
@@ -419,8 +426,23 @@ struct ProviderSettingsSheet: View {
                         Text("Any tool-calling model on OpenRouter, billed to your OpenRouter account, with web search (about $0.007 a search, on the same bill). The key is stored in the Keychain and sent only to openrouter.ai. Get one at [openrouter.ai/keys](https://openrouter.ai/keys).")
                     }
                 }
+                Section {
+                    Button { pickingCompactor = true } label: {
+                        HStack {
+                            Text("Compaction model").foregroundStyle(.primary)
+                            Spacer(minLength: 12)
+                            Text(settings.compactLabel(provider: provider)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                } header: { Text("Long chats") } footer: {
+                    Text("When a chat nears what its model can take in, the earlier part is replaced by a summary so the chat can go on. This model writes it; a small, fast one keeps it cheap.")
+                }
             }
             .formStyle(.grouped)
+            .sheet(isPresented: $pickingCompactor) { ModelPickerSheet(provider: provider, compaction: true) }
             .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -512,6 +534,8 @@ struct OpenRouterModelList: View {
     var aiProxy = false
     /// Choosing the manager's model on that provider, not the boards'.
     var manager = false
+    /// Choosing that provider's compaction model (what writes the summary of a long chat).
+    var compaction = false
     /// Called when a model is picked, before the list closes.
     var picked: () -> Void = {}
     @State private var search = ""
@@ -519,6 +543,9 @@ struct OpenRouterModelList: View {
 
     var body: some View {
         List {
+            if compaction {
+                Section { SameAsChatRow(selected: selected.isEmpty) { settings.setCompactModel("", provider: provider); dismiss() } }
+            }
             if let e = settings.openRouterError {
                 Text(e).foregroundStyle(.red).font(.footnote)
             } else if models.isEmpty {
@@ -545,16 +572,19 @@ struct OpenRouterModelList: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { FloatingSearch(text: $search, prompt: "Search models") }
-        .navigationTitle(manager ? "Manager's model" : aiProxy ? "Traces AI model" : "OpenRouter model")
+        .navigationTitle(compaction ? "Compaction model" : manager ? "Manager's model" : aiProxy ? "Traces AI model" : "OpenRouter model")
         .task { if aiProxy { await settings.loadAIProxyModels() } else { await settings.loadOpenRouterModels() } }
     }
 
     private var models: [OpenRouter.Model] { aiProxy ? settings.aiProxyModels : settings.openRouterModels }
     private var provider: String { aiProxy ? "aiproxy" : "openrouter" }
-    private var selected: String { manager ? settings.managerModel(provider: provider) : settings.model(provider: provider) }
+    private var selected: String {
+        compaction ? settings.compactModel(provider: provider) : manager ? settings.managerModel(provider: provider) : settings.model(provider: provider)
+    }
 
     private func choose(_ id: String) {
-        if manager { settings.setManagerModel(id, provider: provider) }
+        if compaction { settings.setCompactModel(id, provider: provider) }
+        else if manager { settings.setManagerModel(id, provider: provider) }
         else if aiProxy { settings.pickAIProxyModel(id) } else { settings.openRouterModel = id }
     }
 
@@ -567,6 +597,28 @@ struct OpenRouterModelList: View {
         return first.compactMap { id in list.first { $0.id == id } }.reduce(into: [OpenRouter.Model]()) { out, m in
             if !out.contains(where: { $0.id == m.id }) { out.append(m) }
         } + list.filter { !first.contains($0.id) }
+    }
+}
+
+/// The first row of a compaction model list: no model of its own, the chat's writes the summary.
+struct SameAsChatRow: View {
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Same as the chat").foregroundStyle(.primary)
+                    Text("The model the chat runs on writes the summary.").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+            }
+            .padding(.vertical, 2)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
     }
 }
 

@@ -40,6 +40,12 @@ pub struct ModelConfig {
     /// request, which the server finishes without the app (see [`jobs`](crate::jobs)). Off for a
     /// user's own OpenRouter key and for the Claude API.
     pub background: bool,
+    /// The model that writes the summary when a long chat is compacted (see [`compact`]); empty: `model`.
+    #[uniffi(default = "")]
+    pub compact_model: String,
+    /// How many tokens `model` takes in, when its list says; 0: not known.
+    #[uniffi(default = 0)]
+    pub context_window: u32,
 }
 
 /// Receives turn progress as JSON events:
@@ -550,6 +556,142 @@ pub(crate) fn resume_step(th: &mut Thread, dir: &std::path::Path, config: &Model
     Ok(Some(job))
 }
 
+/// Auto-compaction starts once the next call would send more than this share of the model's context window,
+/// counting no window as larger than `LARGEST_WINDOW` (a million-token window is slow and dear to fill) and
+/// one that isn't known as that size.
+const COMPACT_SHARE: f64 = 0.75;
+const LARGEST_WINDOW: u32 = 200_000;
+
+fn compact_limit(window: u32) -> u64 {
+    let window = if window == 0 { LARGEST_WINDOW } else { window.min(LARGEST_WINDOW) };
+    (window as f64 * COMPACT_SHARE) as u64
+}
+
+/// A rough token count for messages nobody has counted yet: about four characters a token, a picture as
+/// 1,500 and a PDF as 10,000.
+fn estimate_tokens(messages: &[Value]) -> u64 {
+    fn chars(b: &Value) -> usize {
+        match b["type"].as_str().unwrap_or("") {
+            "text" => b["text"].as_str().map_or(0, |t| t.len()),
+            "thinking" => b["thinking"].as_str().map_or(0, |t| t.len()),
+            "tool_use" => b["input"].to_string().len() + 40,
+            "tool_result" => match &b["content"] {
+                Value::String(t) => t.len(),
+                Value::Array(parts) => parts.iter().map(chars).sum(),
+                _ => 0,
+            },
+            "image" => 6000,
+            "document" => 40_000,
+            _ => 0,
+        }
+    }
+    let total: usize = messages
+        .iter()
+        .map(|m| match &m["content"] {
+            Value::String(t) => t.len(),
+            Value::Array(blocks) => blocks.iter().map(chars).sum(),
+            _ => 0,
+        })
+        .sum();
+    (total / 4) as u64
+}
+
+/// The messages as plain text for the model that summarizes them: who said what, each tool call with its
+/// arguments and each result, cut to `cap` characters (pictures and PDFs are only noted).
+fn transcript(messages: &[Value], cap: usize) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for m in messages {
+        let who = if m["role"] == "assistant" { "ASSISTANT" } else { "USER" };
+        if let Some(t) = m["content"].as_str() {
+            out.push(format!("{who}:\n{t}"));
+        }
+        for b in m["content"].as_array().into_iter().flatten() {
+            match b["type"].as_str().unwrap_or("") {
+                "text" => {
+                    let t = b["text"].as_str().unwrap_or("").trim();
+                    if !t.is_empty() {
+                        out.push(format!("{who}:\n{t}"));
+                    }
+                }
+                "tool_use" => out.push(format!("ASSISTANT CALLED {}:\n{}", b["name"].as_str().unwrap_or("?"), cut(&b["input"].to_string(), cap / 2))),
+                "tool_result" => {
+                    let text = match &b["content"] {
+                        Value::String(t) => t.clone(),
+                        Value::Array(parts) => parts
+                            .iter()
+                            .map(|c| match c["type"].as_str().unwrap_or("") {
+                                "text" => c["text"].as_str().unwrap_or("").to_string(),
+                                "image" => "[picture]".to_string(),
+                                _ => "[document]".to_string(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        _ => String::new(),
+                    };
+                    out.push(format!("TOOL RESULT{}:\n{}", if b["is_error"] == true { " (error)" } else { "" }, cut(&text, cap)));
+                }
+                "image" => out.push(format!("{who}: [picture]")),
+                "document" => out.push(format!("{who}: [document]")),
+                _ => {}
+            }
+        }
+    }
+    let whole = out.join("\n\n");
+    // Still very long: the results are cut harder rather than sending more than a model takes.
+    if whole.len() > 500_000 && cap > 400 {
+        return transcript(messages, cap / 4);
+    }
+    whole
+}
+
+/// Auto-compaction: a model (`config.compact_model`, else the chat's own) writes up the thread so far and the
+/// summary takes its place, so a chat that has grown close to the model's context window carries on instead
+/// of failing. The user's message that the thread ends with, when it does and is short, is kept word for word
+/// after the summary. Returns the summary and the call's `usage` event; on an error the thread is untouched.
+fn compact(messages: &mut Vec<Value>, config: &ModelConfig, cancel: &AtomicBool) -> Result<(String, Value)> {
+    let said_by_user = |m: &Value| {
+        m["role"] == "user" && !m["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"))
+    };
+    let keep = match messages.last() {
+        Some(last) if said_by_user(last) && estimate_tokens(std::slice::from_ref(last)) <= compact_limit(config.context_window) / 3 => messages.len() - 1,
+        _ => messages.len(),
+    };
+    let mut cfg = config.clone();
+    if !config.compact_model.trim().is_empty() {
+        cfg.model = config.compact_model.trim().to_string();
+    }
+    // A write-up, not design work: no extra effort, and never a background request.
+    cfg.effort = String::new();
+    cfg.background = false;
+    let asked = [json!({"role": "user", "content": [{"type": "text", "text": format!("The transcript to summarize:\n\n{}", transcript(&messages[..keep], 3000))}]})];
+    let (content, _, usage) = match cfg.provider.as_str() {
+        "openrouter" | "openai" | "openai-api" => openrouter_send(&cfg, COMPACT, &[], &asked, &mut |_| {}, cancel, None)?,
+        _ => anthropic_send(&cfg, COMPACT, &[], &asked, &mut |_| {}, cancel)?,
+    };
+    let summary = content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return Err(CoreError::Model("the model wrote no summary".into()));
+    }
+    let note = format!(
+        "[The conversation so far was compacted to make room. This summary replaces the earlier messages. Read the files and query the circuit again if you need details it leaves out.{}]\n\n{summary}",
+        if keep == messages.len() { " Carry on with the task from where it left off." } else { "" }
+    );
+    let tail = messages.split_off(keep);
+    *messages = vec![json!({"role": "user", "content": [{"type": "text", "text": note}]})];
+    messages.extend(tail);
+    Ok((summary.to_string(), usage))
+}
+
+const COMPACT: &str = "You are compacting a conversation between a person and a circuit board design agent (Traces) that has grown too long to keep whole. \
+You get the transcript so far. Write the summary the agent will carry on from: it replaces the transcript, so anything you leave out is forgotten.\n\n\
+Cover, in this order:\n\
+1. What the person asked for, in their own words where the wording matters, and their most recent request in full.\n\
+2. The board as it stands: files, parts by reference and value, nets, placement and routing decisions, the last compile and DRC results.\n\
+3. What the agent did, what failed and how it was fixed, and anything the person corrected or said they prefer.\n\
+4. What is still to do, and what the agent was in the middle of.\n\n\
+Be specific and complete rather than short, but don't repeat file contents or tool output that can be read again from the project. Write only the summary.";
+
 /// An event as the thread keeps it: snapshots go to the panel live but aren't saved.
 fn kept(mut ev: Value) -> Value {
     if let Some(o) = ev.as_object_mut() {
@@ -602,10 +744,43 @@ pub(crate) fn run_loop(
         }};
     }
 
+    // The size of the last call's conversation as the provider counted it, and how many messages it had.
+    let mut counted: Option<(usize, u64)> = None;
+    // A compaction that failed isn't tried again until the thread has grown past this.
+    let mut compact_after = 0usize;
+
     loop {
         if cancel.load(Ordering::SeqCst) {
             stopped = true;
             break;
+        }
+        // A long chat: the earlier part gives way to a summary before the next call.
+        let tokens = match counted {
+            Some((n, t)) if n <= th.messages.len() => t + estimate_tokens(&th.messages[n..]),
+            _ => estimate_tokens(&th.messages),
+        };
+        if resume.is_none() && th.messages.len() > 2 && th.messages.len() >= compact_after && tokens > compact_limit(config.context_window) {
+            let id = format!("compact-{}", th.messages.len());
+            say!(json!({"type": "tool_start", "id": id, "name": "compact", "args": "", "input": ""}));
+            match compact(&mut th.messages, config, cancel) {
+                Ok((summary, mut usage)) => {
+                    say!(json!({"type": "tool_end", "id": id, "name": "compact", "chip": "summarized", "ok": true, "result": cut(&summary, 4000)}));
+                    // The summary's cost belongs on its own row, not on the reply that follows.
+                    usage["for"] = json!(id);
+                    say!(usage);
+                    counted = None;
+                }
+                Err(_) if cancel.load(Ordering::SeqCst) => {
+                    say!(json!({"type": "tool_end", "id": id, "name": "compact", "chip": "stopped", "ok": false, "result": ""}));
+                    stopped = true;
+                    break;
+                }
+                Err(e) => {
+                    // The whole thread goes to the model as before; tried again once it has grown some more.
+                    say!(json!({"type": "tool_end", "id": id, "name": "compact", "chip": "failed", "ok": false, "result": e.to_string()}));
+                    compact_after = th.messages.len() + 8;
+                }
+            }
         }
         let mut thought = String::new();
         // The job may still be running on the server when the call gives up: its record is kept.
@@ -677,6 +852,8 @@ pub(crate) fn run_loop(
                 return Err(e);
             }
         };
+        let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+        let sent = n("input") + n("cache_read") + n("cache_write") + n("output");
         say!(usage);
         // Tool calls whose arguments arrived cut off or as broken JSON: marked by the provider, not run.
         let mut content = content;
@@ -688,6 +865,9 @@ pub(crate) fn run_loop(
             }
         }
         th.messages.push(json!({"role": "assistant", "content": content.clone()}));
+        if sent > 0 {
+            counted = Some((th.messages.len(), sent));
+        }
         let mut turn_text = String::new();
         for b in &content {
             if b["type"] == "text" {
@@ -1524,7 +1704,8 @@ fn openrouter_send(cfg: &ModelConfig, system: &str, tools: &[Value], messages: &
         .iter()
         .map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}}))
         .collect();
-    if !plain && cfg.model != ECHO_MODEL {
+    // (Not for the write-up of a long chat: see `compact`.)
+    if !plain && cfg.model != ECHO_MODEL && system != COMPACT {
         // OpenRouter's server tool (Intelligram passes it on): the model decides when to search and
         // OpenRouter runs it. Exa, so each search has one known price.
         tools.push(json!({"type": "openrouter:web_search", "parameters": {"engine": "exa", "max_results": 5}}));
@@ -1726,7 +1907,51 @@ mod tests {
     }
 
     fn config(provider: &str, base: String, model: &str) -> ModelConfig {
-        ModelConfig { provider: provider.into(), base_url: base, model: model.into(), api_key: "k".into(), vision: true, effort: String::new(), background: false }
+        ModelConfig { provider: provider.into(), base_url: base, model: model.into(), api_key: "k".into(), vision: true, effort: String::new(), background: false, compact_model: String::new(), context_window: 0 }
+    }
+
+    #[test]
+    fn a_long_chat_is_summarized_before_the_next_call() {
+        const SUMMARY: &str = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-haiku-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"They want a USB port; J1 is placed.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        const DONE: &str = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let (base, seen) = serve_each(vec![SUMMARY, DONE]);
+        let mut th = new_thread();
+        push_user(&mut th.messages, "add a usb port to the board".into());
+        th.messages.push(json!({"role": "assistant", "content": [{"type": "text", "text": "I placed J1 on the left edge."}]}));
+        push_user(&mut th.messages, "now add ESD".into());
+        let in_flight: InFlight = Mutex::new(None);
+        let bg = Background { dir: None, title: String::new(), reference: (String::new(), String::new()), in_flight: &in_flight };
+        // A window this small is "nearly full" already.
+        let cfg = ModelConfig { compact_model: "claude-haiku-5-5".into(), context_window: 8, ..config("anthropic", base, "claude-opus-5-5") };
+        let mut events = Vec::new();
+        let out = run_loop(&mut th, &cfg, "sys", &AtomicBool::new(false), &mut Asking, &bg, None, &mut |ev, _| events.push(ev.clone())).unwrap();
+        assert_eq!(out.summary, "Done.");
+        // The summary is written by the compaction model from the earlier messages, as text.
+        let first = seen.recv().unwrap();
+        assert!(first.contains("\"model\":\"claude-haiku-5-5\"") && first.contains("USER:\\nadd a usb port") && first.contains("ASSISTANT:\\nI placed J1"));
+        assert!(!first.contains("now add ESD"));
+        // The turn's own call gets the summary and the message it was answering.
+        let second = seen.recv().unwrap();
+        assert!(second.contains("\"model\":\"claude-opus-5-5\"") && second.contains("compacted to make room") && second.contains("J1 is placed") && second.contains("now add ESD"));
+        assert!(!second.contains("I placed J1 on the left edge"));
+        let roles: Vec<&str> = th.messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "user", "assistant"]);
+        assert!(events.iter().any(|e| e["type"] == "tool_end" && e["name"] == "compact" && e["ok"] == true));
+        assert_eq!(events.iter().filter(|e| e["type"] == "usage").count(), 2);
     }
 
     /// A harness with one tool, which must not be reached by `ask_user`.

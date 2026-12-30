@@ -23,7 +23,8 @@ struct DrawerPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                header
+                // Docked along the bottom, the header (and the panel's margin above it) drags to resize the panels.
+                header.padding(.top, 12).dockGrip().padding(.top, -12)
                 GlassTabs(tabs: tabs, selection: $tab) { $0.rawValue }
             }
             .padding([.horizontal, .top], 12)

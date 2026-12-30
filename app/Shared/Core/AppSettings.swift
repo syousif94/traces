@@ -197,6 +197,24 @@ final class AppSettings {
         openRouterInfo(id)?.shortName ?? id.split(separator: "/").last.map(String.init) ?? id
     }
 
+    /// The model that writes the summary when a long chat is compacted, by provider ("" or none: the chat's own).
+    private(set) var compactModels: [String: String] = (UserDefaults.standard.dictionary(forKey: "compactModels") as? [String: String]) ?? [:]
+    func compactModel(provider: String) -> String { compactModels[provider] ?? "" }
+    func setCompactModel(_ id: String, provider: String) {
+        compactModels[provider] = id.isEmpty ? nil : id
+        d.set(compactModels, forKey: "compactModels")
+    }
+    /// What Settings calls it: the model's name, or that it is the chat's own.
+    func compactLabel(provider: String) -> String {
+        let id = compactModel(provider: provider)
+        if id.isEmpty { return "Same as the chat" }
+        switch provider {
+        case "openrouter", "aiproxy": return openRouterName(id)
+        case "anthropic": return Price.claudeModels.first { $0.id == id }?.name ?? id
+        default: return id
+        }
+    }
+
     /// The manager's model on `provider`.
     func managerModel(provider: String) -> String {
         switch provider {
@@ -263,23 +281,27 @@ final class AppSettings {
             let model = model ?? aiProxyModel
             // Its calls are background requests: the server finishes them while the app is away.
             return ModelConfig(provider: "openrouter", baseUrl: proxy.baseURL, model: model, apiKey: proxy.account?.key ?? "",
-                               vision: aiProxyInfo(model)?.acceptsImages ?? true, effort: "", background: true)
+                               vision: aiProxyInfo(model)?.acceptsImages ?? true, effort: "", background: true,
+                               compactModel: compactModel(provider: provider), contextWindow: UInt32(clamping: aiProxyInfo(model)?.contextLength ?? 0))
         }
         if provider == "openrouter" {
             // Unknown image support counts as yes, as before the list loads.
             let model = model ?? openRouterModel
             return ModelConfig(provider: "openrouter", baseUrl: OpenRouter.base, model: model, apiKey: openRouterKey,
-                               vision: openRouterInfo(model)?.acceptsImages ?? true, effort: "", background: false)
+                               vision: openRouterInfo(model)?.acceptsImages ?? true, effort: "", background: false,
+                               compactModel: compactModel(provider: provider), contextWindow: UInt32(clamping: openRouterInfo(model)?.contextLength ?? 0))
         }
         if provider == "openai-api" {
             // The same Chat Completions form on OpenAI's own server (the core sends it without OpenRouter's extras).
             return ModelConfig(provider: "openai-api", baseUrl: OpenRouter.openAIBase, model: model ?? openAIModel, apiKey: openAIKey,
-                               vision: true, effort: "", background: false)
+                               vision: true, effort: "", background: false, compactModel: compactModel(provider: provider))
         }
         if let base = Self.anthropicBase {
-            return ModelConfig(provider: "anthropic", baseUrl: base, model: model ?? anthropicModel, apiKey: anthropicKey.isEmpty ? "local" : anthropicKey, vision: true, effort: effort, background: false)
+            return ModelConfig(provider: "anthropic", baseUrl: base, model: model ?? anthropicModel, apiKey: anthropicKey.isEmpty ? "local" : anthropicKey, vision: true, effort: effort, background: false,
+                               compactModel: compactModel(provider: "anthropic"))
         }
-        return ModelConfig(provider: "anthropic", baseUrl: "https://api.anthropic.com", model: model ?? anthropicModel, apiKey: anthropicKey, vision: true, effort: effort, background: false)
+        return ModelConfig(provider: "anthropic", baseUrl: "https://api.anthropic.com", model: model ?? anthropicModel, apiKey: anthropicKey, vision: true, effort: effort, background: false,
+                           compactModel: compactModel(provider: "anthropic"))
     }
 
     func label(provider: String, model: String? = nil) -> String {

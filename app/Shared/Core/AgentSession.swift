@@ -398,6 +398,11 @@ final class AgentSession {
         case "usage":
             let u = Self.usage(ev)
             total.add(u)
+            // A call of the app's own (the summary of a long chat): its cost goes on its own row.
+            if let id = ev["for"] as? String {
+                if let i = items.lastIndex(where: { $0.id == id }) { items[i].usage = u }
+                break
+            }
             pendingUsage = u
             // The model searched the web on the way (OpenRouter ran it): a row with what it found.
             if u.searches > 0 {
