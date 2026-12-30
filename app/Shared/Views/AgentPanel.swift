@@ -15,6 +15,8 @@ struct AgentPanel: View {
     var cameraClearance: CGFloat = 0
     @State private var speech = SpeechInput()
     @State private var pendingSend: Task<Void, Never>?
+    /// The mic button is down: when, and whether it was already listening.
+    @State private var micPress: (began: Date, wasActive: Bool)?
     @State private var showDiff = false
     @State private var showManage = false
     @State private var showManagerState = false
@@ -53,6 +55,7 @@ struct AgentPanel: View {
                             .font(.callout).id("running")
                     }
                     if let change = doc.pendingChange, !session.running { diffCard(change).id("diff") }
+                    ForEach(Array(session.queued.enumerated()), id: \.offset) { i, text in queuedRow(i, text) }
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
@@ -64,6 +67,7 @@ struct AgentPanel: View {
             })
             #endif
             .onChange(of: session.items.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+            .onChange(of: session.queued.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             // Streaming thinking grows the last row: keep it in view.
             .onChange(of: session.items.last?.live == true ? session.items.last?.text.count : nil) { _, _ in
                 proxy.scrollTo("bottom", anchor: .bottom)
@@ -80,10 +84,9 @@ struct AgentPanel: View {
         // One bar across the top, floating over the chat.
         return HStack(spacing: 6) {
             if inChat {
-                Button { session.newThread() } label: { HeaderIcon(symbol: "chevron.left") }
+                Button { doc.newChat() } label: { HeaderIcon(symbol: "chevron.left") }
                     .buttonStyle(.plain)
                     .accessibilityLabel("All chats")
-                    .disabled(session.running)
             }
             Text("Chat").font(.headline).padding(.leading, inChat ? 4 : 12)
             Spacer(minLength: 4)
@@ -104,10 +107,9 @@ struct AgentPanel: View {
                     .buttonStyle(.plain).accessibilityLabel("Manager's todos and progress")
                 }
                 if inChat {
-                    Button { session.newThread() } label: { HeaderIcon(symbol: "square.and.pencil") }
+                    Button { doc.newChat() } label: { HeaderIcon(symbol: "square.and.pencil") }
                         .buttonStyle(.plain)
                         .accessibilityLabel("New chat")
-                        .disabled(session.running)
                 }
                 if let openSettings {
                     Button(action: openSettings) { HeaderIcon(symbol: "gearshape") }.buttonStyle(.plain).accessibilityLabel("Settings")
@@ -213,7 +215,7 @@ struct AgentPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(searching ? "Chats saying that" : "Chats").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 2)
                 ForEach(chats) { c in
-                    Button { session.open(c) } label: {
+                    Button { doc.openChat(c) } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "bubble.left").font(.system(size: 14)).foregroundStyle(.secondary).frame(width: 20)
                             VStack(alignment: .leading, spacing: 1) {
@@ -221,6 +223,8 @@ struct AgentPanel: View {
                                 Text(subtitle(c)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer(minLength: 0)
+                            // A chat whose turn is still running behind this list.
+                            if doc.runningChats.contains(c.id) { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                             Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                         }
                         .padding(.horizontal, 8).frame(height: 46)
@@ -295,6 +299,24 @@ struct AgentPanel: View {
             toolRow(i)
         case .question:
             questionRow(i)
+        }
+    }
+
+    /// A message sent while the agent works: it waits here, faint, until the agent takes it with its next
+    /// step. The cross takes it back.
+    private func queuedRow(_ index: Int, _ text: String) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            Spacer(minLength: 40)
+            Button { session.unqueue(index) } label: {
+                Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28).contentShape(.rect)
+            }
+            .buttonStyle(.plain).accessibilityLabel("Don't send")
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(text).padding(.horizontal, 16).padding(.vertical, 12)
+                    .background(Theme.userBubble.opacity(0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous)).foregroundStyle(.white)
+                Text("Queued").font(.caption2).foregroundStyle(.secondary).padding(.trailing, 6)
+            }
         }
     }
 
@@ -504,11 +526,10 @@ struct AgentPanel: View {
         // One layout that changes, so the field keeps its focus when the keyboard makes the panel short.
         let layout = tight ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
         return layout {
-            TextField(speech.listening ? "Listening…" : session.awaitingAnswer ? "Answer the question…" : (doc.pendingChange != nil ? "Ask for a follow-up…" : "Ask or hold to talk…"), text: Binding(get: { session.draft }, set: { session.draft = $0 }), axis: .vertical)
+            TextField(speech.listening ? "Listening…" : session.awaitingAnswer ? "Answer the question…" : (doc.pendingChange != nil ? "Ask for a follow-up…" : "Ask, or tap the mic to talk…"), text: Binding(get: { session.draft }, set: { session.draft = $0 }), axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...(tight ? 2 : 5))
                 .padding(.horizontal, 10).padding(.top, tight ? 0 : 6)
                 .onSubmit { session.send() }
-                .disabled(session.running)
             HStack(spacing: 8) {
                 if !tight {
                     modelMenu
@@ -522,11 +543,13 @@ struct AgentPanel: View {
                     Button { session.cancel() } label: { Image(systemName: "stop.fill").frame(width: 40, height: 40) }
                         .buttonStyle(.plain).background(Color.primary.opacity(0.07), in: .circle)
                         .accessibilityLabel("Stop the agent")
-                } else if !session.draft.isEmpty {
+                }
+                // While the agent works, a message is queued for its next step.
+                if !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button { session.send() } label: { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).frame(width: 40, height: 40) }
                         .buttonStyle(.plain).foregroundStyle(Theme.onAccent)
                         .background(palette.accent, in: .circle)
-                        .accessibilityLabel("Send")
+                        .accessibilityLabel(session.running ? "Send when the agent is ready" : "Send")
                 }
             }
         }
@@ -538,29 +561,44 @@ struct AgentPanel: View {
         .alert("Speech", isPresented: Binding(get: { speech.error != nil }, set: { if !$0 { speech.error = nil } })) {} message: { Text(speech.error ?? "") }
     }
 
-    /// Hold to talk; the transcript shows in the input for a second before sending.
+    /// Talk to the agent: a tap starts listening and another tap ends it; holding the button listens
+    /// until it is let go. The transcript shows in the input for a second before sending.
     private var micButton: some View {
-        Image(systemName: speech.listening ? "waveform" : "mic")
+        Image(systemName: speech.active ? "waveform" : "mic")
             .font(.system(size: 17, weight: .semibold))
             .frame(width: 40, height: 40)
-            .foregroundStyle(speech.listening ? Theme.onAccent : Color.primary)
-            .background(speech.listening ? palette.accent : Color.primary.opacity(0.07), in: .circle)
+            .foregroundStyle(speech.active ? Theme.onAccent : Color.primary)
+            .background(speech.active ? palette.accent : Color.primary.opacity(0.07), in: .circle)
+            .contentShape(.circle)
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in if !speech.listening { speech.start() } }
+                .onChanged { _ in
+                    guard micPress == nil else { return }
+                    micPress = (Date(), speech.active)
+                    if !speech.active { speech.start() }
+                }
                 .onEnded { _ in
-                    let text = speech.finish().trimmingCharacters(in: .whitespaces)
-                    guard !text.isEmpty else { return }
-                    session.draft = text
-                    pendingSend = Task {
-                        try? await Task.sleep(for: .seconds(1.2))
-                        guard !Task.isCancelled else { return }
-                        session.send()
-                        pendingSend = nil
-                    }
+                    guard let press = micPress else { return }
+                    micPress = nil
+                    // A tap that started it leaves it listening; a second tap, or letting go after a hold, ends it.
+                    guard press.wasActive || Date().timeIntervalSince(press.began) > 0.5 else { return }
+                    endSpeech()
                 })
             .onChange(of: speech.transcript) { _, t in if speech.listening { session.draft = t } }
-            .accessibilityLabel("Hold to talk")
+            .accessibilityLabel(speech.active ? "Stop listening" : "Talk")
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction { if speech.active { endSpeech() } else { speech.start() } }
+    }
+
+    private func endSpeech() {
+        let text = speech.finish().trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return }
+        session.draft = text
+        pendingSend = Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            session.send()
+            pendingSend = nil
+        }
     }
 }
 

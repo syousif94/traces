@@ -83,6 +83,10 @@ pub struct Agent {
     in_flight: InFlight,
     /// A turn (new or resumed) is running: a second one is refused.
     busy: AtomicBool,
+    /// The current thread's id (readable while a turn holds `thread`).
+    thread_id: Mutex<String>,
+    /// Messages the user sent while a turn was running, until the loop takes them.
+    queue: Mutex<Vec<String>>,
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -204,6 +208,11 @@ pub(crate) trait Harness {
     fn asks_user(&self) -> bool {
         false
     }
+    /// Messages the user sent while the turn was running, taken off the queue: the loop hands them to
+    /// the model before its next call, or carries on with them instead of ending the turn.
+    fn follow_ups(&mut self) -> Vec<String> {
+        vec![]
+    }
 }
 
 /// The tool a model asks the user a question with. The loop answers it itself: the question is shown,
@@ -272,6 +281,8 @@ pub(crate) struct BoardHarness<'a> {
     pub slug_hint: String,
     /// The user reads this chat (not a delegated one), so the model may ask them things.
     pub ask: bool,
+    /// Where the user's messages wait while a turn runs (see [`Harness::follow_ups`]).
+    pub queue: Option<&'a Mutex<Vec<String>>>,
     /// The model `generate_model` runs on; without one the tool isn't offered.
     pub modeler: Option<Modeler<'a>>,
 }
@@ -437,6 +448,9 @@ impl Harness for BoardHarness<'_> {
             return generate_model(self.project, self.host, modeler, &self.slug_hint, id, args, emit);
         }
         tools::call(self.project, self.host, name, args, &self.slug_hint)
+    }
+    fn follow_ups(&mut self) -> Vec<String> {
+        self.queue.map(|q| std::mem::take(&mut *q.lock().unwrap())).unwrap_or_default()
     }
     fn asks_user(&self) -> bool {
         self.ask
@@ -689,6 +703,15 @@ pub(crate) fn run_loop(
             if stop_reason == "refusal" {
                 say!(json!({"type": "error", "message": "The model declined this request."}));
             }
+            // The user wrote again while this ran: the turn goes on with that.
+            let more = harness.follow_ups();
+            if !more.is_empty() {
+                for m in &more {
+                    say!(json!({"type": "user", "text": m}));
+                }
+                th.messages.push(json!({"role": "user", "content": [{"type": "text", "text": more.join("\n\n")}]}));
+                continue;
+            }
             if (need_compile || need_drc) && reminders < 2 && stop_reason != "refusal" {
                 reminders += 1;
                 let what = if need_compile { "compile (then run_drc if placement or routing changed)" } else { "run_drc" };
@@ -784,6 +807,15 @@ pub(crate) fn run_loop(
             summary = turn_text;
             break;
         }
+        // What the user wrote while these ran goes to the model with their results.
+        let more = if calls >= MAX_TOOL_CALLS || cancel.load(Ordering::SeqCst) { vec![] } else { harness.follow_ups() };
+        if !more.is_empty() {
+            for m in &more {
+                say!(json!({"type": "user", "text": m}));
+            }
+            let text = format!("[The user sent this while you were working. Take it into account and carry on.]\n\n{}", more.join("\n\n"));
+            th.messages.push(json!({"role": "user", "content": [{"type": "text", "text": text}]}));
+        }
         if calls >= MAX_TOOL_CALLS {
             let msg = format!("I've used the {MAX_TOOL_CALLS} tool calls allowed in one turn. Reply \"continue\" to let me keep going, or review the diff so far.");
             say!(json!({"type": "text", "text": msg}));
@@ -816,7 +848,32 @@ impl Agent {
     #[uniffi::constructor]
     pub fn new(project: Arc<Project>, config: ModelConfig) -> Arc<Self> {
         let thread = thread_files(&project_threads(&project)).pop().and_then(|(p, _)| load_thread(&p)).unwrap_or_else(new_thread);
-        Arc::new(Agent { project, config: Mutex::new(config), modeler: Mutex::new(None), thread: Mutex::new(thread), cancel: AtomicBool::new(false), in_flight: Mutex::new(None), busy: AtomicBool::new(false) })
+        Self::on(project, config, thread)
+    }
+
+    /// An agent on one chat of the project: the saved thread `id`, or a new one. Several can run at
+    /// once on a project, each on its own chat.
+    #[uniffi::constructor]
+    pub fn with_thread(project: Arc<Project>, config: ModelConfig, id: Option<String>) -> Arc<Self> {
+        let dir = project_threads(&project);
+        let thread = id.and_then(|id| load_thread(&dir.join(format!("{id}.json")))).unwrap_or_else(|| new_thread_in(&dir));
+        Self::on(project, config, thread)
+    }
+
+    /// The current thread's id.
+    pub fn thread_id(&self) -> String {
+        self.thread_id.lock().unwrap().clone()
+    }
+
+    /// A message the user sent while a turn is running: the model gets it with its next call. One
+    /// that the turn never took (it ended first, failed or asked something) is still in `take_queued`.
+    pub fn queue_message(&self, text: String) {
+        self.queue.lock().unwrap().push(text);
+    }
+
+    /// The queued messages no turn took, removed from the queue.
+    pub fn take_queued(&self) -> Vec<String> {
+        std::mem::take(&mut *self.queue.lock().unwrap())
     }
 
     pub fn set_config(&self, config: ModelConfig) {
@@ -834,7 +891,9 @@ impl Agent {
     }
 
     pub fn start_new_thread(&self) {
-        *self.thread.lock().unwrap() = new_thread_in(&project_threads(&self.project));
+        let th = new_thread_in(&project_threads(&self.project));
+        *self.thread_id.lock().unwrap() = th.id.clone();
+        *self.thread.lock().unwrap() = th;
     }
 
     /// The saved threads, newest first, as JSON (see [`threads_list`]).
@@ -847,6 +906,7 @@ impl Agent {
     pub fn open_thread(&self, id: String) -> Option<String> {
         let th = load_thread(&project_threads(&self.project).join(format!("{id}.json")))?;
         let ui = serde_json::to_string(&th.ui).unwrap_or_else(|_| "[]".into());
+        *self.thread_id.lock().unwrap() = th.id.clone();
         *self.thread.lock().unwrap() = th;
         Some(ui)
     }
@@ -879,6 +939,8 @@ impl Agent {
         let th = &mut *th;
         th.ui.push(json!({"type": "user", "text": message}));
         push_user(&mut th.messages, user_text(&message, &context));
+        // On disk from the start, so the chat list has it while the turn runs.
+        save_thread(&project_threads(&self.project), th);
         self.run(th, &config, None, message, host, listener)
     }
 
@@ -909,6 +971,20 @@ impl Agent {
 }
 
 impl Agent {
+    fn on(project: Arc<Project>, config: ModelConfig, thread: Thread) -> Arc<Self> {
+        Arc::new(Agent {
+            project,
+            config: Mutex::new(config),
+            modeler: Mutex::new(None),
+            thread_id: Mutex::new(thread.id.clone()),
+            thread: Mutex::new(thread),
+            cancel: AtomicBool::new(false),
+            in_flight: Mutex::new(None),
+            busy: AtomicBool::new(false),
+            queue: Mutex::new(vec![]),
+        })
+    }
+
     fn run(&self, th: &mut Thread, config: &ModelConfig, resume: Option<String>, slug_hint: String, host: Arc<dyn EngineHost>, listener: Arc<dyn AgentListener>) -> Result<String> {
         let root = self.project.root_path();
         let dir = project_threads(&self.project);
@@ -927,7 +1003,7 @@ impl Agent {
             title: bg.title.clone(),
             reference: bg.reference.clone(),
         };
-        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint, ask: true, modeler: Some(modeler) };
+        let mut harness = BoardHarness { project: &self.project, host: host.as_ref(), slug_hint, ask: true, modeler: Some(modeler), queue: Some(&self.queue) };
         let run = run_loop(th, config, &system, &self.cancel, &mut harness, &bg, resume, &mut |ev, _| listener.on_event(ev.to_string()));
         save_thread(&dir, th);
         let out = run?;
@@ -1632,7 +1708,7 @@ mod tests {
         let project = Project::open(dir.path().to_string_lossy().into_owned()).unwrap();
         let (cancel, in_flight) = (AtomicBool::new(false), Mutex::new(None));
         let modeler = Modeler { config: config("openrouter", base, "x/y"), cancel: &cancel, in_flight: &in_flight, title: String::new(), reference: (String::new(), String::new()) };
-        let mut harness = BoardHarness { project: &project, host: &NoEngine, slug_hint: "model".into(), ask: false, modeler: Some(modeler) };
+        let mut harness = BoardHarness { project: &project, host: &NoEngine, slug_hint: "model".into(), ask: false, modeler: Some(modeler), queue: None };
         assert!(harness.tool_defs().iter().any(|t| t["name"] == GENERATE_MODEL));
         let mut events = Vec::new();
         let out = harness.call("g1", GENERATE_MODEL, &json!({"name": "J1", "description": "A 5 x 4 mm part", "file": "drawing.png"}), &mut |ev, _| events.push(ev));
@@ -1715,6 +1791,89 @@ mod tests {
         // With nothing asked, a message is a message.
         push_user(&mut th.messages, "thanks".into());
         assert_eq!(th.messages[3]["content"][0]["type"], "text");
+    }
+
+    /// Answers one request per body, in order, and hands back what each request said.
+    fn serve_each(bodies: Vec<&'static str>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for body in bodies {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = sock.read(&mut buf).unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let len = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                        if req.len() >= end + 4 + len { break; }
+                    }
+                    if n == 0 { break; }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&req).to_string());
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                sock.write_all(head.as_bytes()).unwrap();
+                sock.write_all(body.as_bytes()).unwrap();
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    /// A harness whose user writes again while its tool runs, and once more as the turn would end.
+    struct Chatty(Vec<Vec<String>>);
+    impl Harness for Chatty {
+        fn tool_defs(&self) -> Vec<Value> {
+            vec![]
+        }
+        fn call(&mut self, _id: &str, name: &str, _args: &Value, _emit: &mut dyn FnMut(Value, bool)) -> ToolOutput {
+            ToolOutput::ok(format!("ran {name}"), "done")
+        }
+        fn follow_ups(&mut self) -> Vec<String> {
+            if self.0.is_empty() { vec![] } else { self.0.remove(0) }
+        }
+    }
+
+    #[test]
+    fn messages_sent_during_a_turn_reach_the_model_and_keep_it_going() {
+        const TOOL: &str = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"query_circuit\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":9}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        const TEXT: &str = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Done.\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let (base, seen) = serve_each(vec![TOOL, TEXT, TEXT]);
+        let mut th = new_thread();
+        push_user(&mut th.messages, "look at the board".into());
+        let in_flight: InFlight = Mutex::new(None);
+        let bg = Background { dir: None, title: String::new(), reference: (String::new(), String::new()), in_flight: &in_flight };
+        // One message arrives while the tool runs, the next as the model finishes.
+        let mut harness = Chatty(vec![vec!["make it blue".into()], vec!["and smaller".into()]]);
+        let mut events = Vec::new();
+        let out = run_loop(&mut th, &config("anthropic", base, "claude-opus-5-5"), "sys", &AtomicBool::new(false), &mut harness, &bg, None, &mut |ev, _| events.push(ev.clone())).unwrap();
+        assert_eq!(out.summary, "Done.");
+        let first = seen.recv().unwrap();
+        assert!(!first.contains("make it blue"));
+        // The second call carries the tool's result and the first follow-up; the third, the second one.
+        let second = seen.recv().unwrap();
+        assert!(second.contains("ran query_circuit") && second.contains("make it blue") && !second.contains("and smaller"));
+        assert!(seen.recv().unwrap().contains("and smaller"));
+        let said: Vec<&str> = th.ui.iter().filter(|e| e["type"] == "user").filter_map(|e| e["text"].as_str()).collect();
+        assert_eq!(said, ["make it blue", "and smaller"]);
+        assert_eq!(events.iter().filter(|e| e["type"] == "user").count(), 2);
     }
 
     #[test]

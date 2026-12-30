@@ -22,6 +22,8 @@ struct StartView: View {
     @State private var prompt = ""
     @State private var forgetting: ProjectStore.Item?
     @State private var deleting: ProjectStore.Item?
+    @State private var renaming: ProjectStore.Item?
+    @State private var renamed = ""
     /// The board being zipped to share, and how far along.
     @State private var zipping: (name: String, progress: Double)?
     @FocusState private var promptFocused: Bool
@@ -76,7 +78,15 @@ struct StartView: View {
                 deleting = nil
             }
         } message: { Text(Self.deleteNote) }
-        .alert("Couldn't open", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
+        .alert("Rename board", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $renamed)
+            Button("Rename") {
+                if let r = renaming { do { try store.rename(r, to: renamed) } catch { self.error = error.localizedDescription } }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: { Text(error ?? "") }
         .settings(isPresented: $showSettings, doc: nil)
         .onAppear {
             store.reload()
@@ -219,6 +229,7 @@ struct StartView: View {
                             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([p.url]) }
                             #endif
                             Button("Share…", systemImage: "square.and.arrow.up") { share(p) }
+                            if !p.external { Button("Rename…", systemImage: "pencil") { renamed = p.name; renaming = p } }
                             Divider()
                             if p.external { Button("Remove from list", systemImage: "minus.circle") { forgetting = p } }
                             else { Button("Delete", systemImage: "trash", role: .destructive) { deleting = p } }

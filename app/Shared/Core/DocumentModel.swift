@@ -169,7 +169,46 @@ final class DocumentModel {
     var exportRequested = 0
     /// Bumped to fit the board to the view.
     var fitRequested = 0
+    /// The chat the panel shows. A board can have several chats running at once: the others are in
+    /// `otherAgents` until they finish.
     var agent: AgentSession!
+    /// Sessions whose turn is still running while another chat is on screen.
+    private(set) var otherAgents: [AgentSession] = []
+    /// Whether any of the board's chats is in a turn.
+    var agentBusy: Bool { agent.running || otherAgents.contains { $0.running } }
+    /// The chats (thread ids) that are in a turn right now.
+    var runningChats: Set<String> { Set(([agent] + otherAgents).compactMap { $0 }.filter(\.running).map(\.threadID)) }
+
+    /// Put another session on screen. The one that was there stays alive while its turn runs.
+    private func show(_ session: AgentSession) {
+        let old = agent!
+        otherAgents.removeAll { $0 === session || !$0.running }
+        if old !== session, old.running { otherAgents.append(old) }
+        agent = session
+        session.refreshChats()
+    }
+
+    /// A new chat (the panel's list of chats). A chat that is running carries on behind it.
+    func newChat() {
+        if agent.running, !agent.isManager { show(AgentSession(document: self, chat: .new)) } else { agent.newThread() }
+    }
+
+    /// Open a saved chat: the session running it if there is one, else the session on screen (or a
+    /// new one when that is busy with another chat).
+    func openChat(_ chat: AgentSession.Chat) {
+        guard !agent.isManager else { agent.open(chat); return }
+        if agent.threadID == chat.id, !agent.items.isEmpty { return }
+        if let live = otherAgents.first(where: { $0.threadID == chat.id }) { show(live) }
+        else if agent.running { show(AgentSession(document: self, chat: .saved(chat.id))) }
+        else { agent.open(chat) }
+    }
+
+    /// Open the chat with this id (a notification pointed at it).
+    func openChat(id: String) {
+        if agent.isManager { agent.show(thread: id); return }
+        agent.refreshChats()
+        if let chat = agent.chats.first(where: { $0.id == id }) { openChat(chat) }
+    }
     private(set) var host: AppEngineHost!
     private var watcher: FolderWatcher?
     private var lastOwnWrite = Date.distantPast
@@ -228,7 +267,7 @@ final class DocumentModel {
 
     /// The manager was switched on or off: this board's panel shows the manager's chat or its own.
     func resetAgent() {
-        guard !agent.running else { return }
+        guard !agentBusy else { return }
         agent = AppSettings.shared.managerEnabled ? .manager : AgentSession(document: self)
     }
 

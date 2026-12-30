@@ -107,11 +107,11 @@ final class AppRouter {
     /// it is in (opening it meanwhile shows it again, the turn still running).
     func leave(_ doc: DocumentModel) {
         raise[ObjectIdentifier(doc)] = nil
-        guard doc.agent.running else { close(doc); return }
+        guard doc.agentBusy else { close(doc); return }
         let id = ObjectIdentifier(doc)
         parked.insert(id)
         Task {
-            while parked.contains(id), doc.agent.running { try? await Task.sleep(for: .seconds(1)) }
+            while parked.contains(id), doc.agentBusy { try? await Task.sleep(for: .seconds(1)) }
             if parked.contains(id) { close(doc) }
         }
     }
@@ -210,7 +210,7 @@ final class AppRouter {
         } else if let doc = show(board: r.board) {
             doc.showAgentPanel = true
             if managed { resumePending() } else {
-                doc.agent.show(thread: r.thread)
+                doc.openChat(id: r.thread)
                 doc.agent.resumeIfPending()
             }
         }

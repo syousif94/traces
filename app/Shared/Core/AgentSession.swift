@@ -94,6 +94,14 @@ final class AgentSession {
     private var agent: Agent?
     var items: [Item] = []
     var running = false
+    /// The chat this session is on (a thread's id in the board's `.traceworks/threads`).
+    private(set) var threadID = ""
+    /// Messages sent while a turn is running, until the agent takes them (with its next model call) or the
+    /// turn ends (then they start the next one).
+    private(set) var queued: [String] = []
+    /// The turn that just ran finished by itself: not stopped, and without an error.
+    private var endedCleanly = false
+    private var stopAsked = false
     var draft = ""
     var lastSummary = ""
     var lastRequest = ""
@@ -115,14 +123,26 @@ final class AgentSession {
         refreshState()
     }
 
-    init(document: DocumentModel) {
+    /// Which chat a board's session starts on.
+    enum Start { case latest, new, saved(String) }
+
+    /// A board's agent on one chat. A board can have several at once, each running its own chat
+    /// (`DocumentModel.agent` is the one the panel shows).
+    init(document: DocumentModel, chat: Start = .latest) {
         isManager = false
         ownDocument = document
         // Projects from before OpenRouter replaced the local OpenAI-compatible provider say "openai".
         let saved = document.project.settings().provider
         provider = saved == "openai" ? "openrouter" : saved
-        let a = Agent(project: document.project, config: AppSettings.shared.modelConfig(provider: provider))
+        let config = AppSettings.shared.modelConfig(provider: provider)
+        let a: Agent
+        switch chat {
+        case .latest: a = Agent(project: document.project, config: config)
+        case .new: a = Agent.withThread(project: document.project, config: config, id: nil)
+        case .saved(let id): a = Agent.withThread(project: document.project, config: config, id: id)
+        }
         agent = a
+        threadID = a.threadId()
         restore(from: a.uiEventsJson())
         refreshChats()
         // A model call that was running when the app went away: carry on once the board is up.
@@ -163,9 +183,13 @@ final class AgentSession {
         lastSummary = items.last(where: { $0.kind == .text })?.text ?? ""
     }
 
+    /// A new chat in this session. Not while a turn runs: a board starts another session for that
+    /// (`DocumentModel.newChat`).
     func newThread() {
+        guard !running else { return }
         agent?.startNewThread()
         core?.startNewThread()
+        threadID = agent?.threadId() ?? ""
         clear()
         refreshChats()
     }
@@ -191,6 +215,7 @@ final class AgentSession {
     /// Continue a saved thread.
     func open(_ chat: Chat) {
         guard !running, let json = core?.openThread(id: chat.id) ?? agent?.openThread(id: chat.id) else { return }
+        threadID = agent?.threadId() ?? chat.id
         clear()
         restore(from: json)
         resumeIfPending()
@@ -201,6 +226,34 @@ final class AgentSession {
         guard !running else { return }
         if !chats.contains(where: { $0.id == id }) { refreshChats() }
         if let chat = chats.first(where: { $0.id == id }) { open(chat) }
+    }
+
+    // MARK: Messages sent while a turn runs
+
+    /// Take a queued message back before the agent has read it.
+    func unqueue(_ index: Int) {
+        guard queued.indices.contains(index) else { return }
+        let text = queued[index]
+        guard let agent else { queued.remove(at: index); return }
+        // What the turn hasn't taken yet, less this one.
+        var left = agent.takeQueued()
+        if let i = left.firstIndex(of: text) { left.remove(at: i) }
+        for m in left { agent.queueMessage(text: m) }
+        queued = left
+    }
+
+    /// The turn is over: what was still queued starts the next one, or goes back to the message box
+    /// when the turn was stopped or failed.
+    private func flushQueue() {
+        let left = agent?.takeQueued() ?? queued
+        queued = []
+        guard !left.isEmpty else { return }
+        let text = left.joined(separator: "\n\n")
+        if endedCleanly {
+            send(text)
+        } else {
+            draft = draft.isEmpty ? text : text + "\n" + draft
+        }
     }
 
     /// Whether this chat's last model call (an Intelligram background request) was never finished here.
@@ -214,17 +267,19 @@ final class AgentSession {
         guard provider == "aiproxy", AIProxy.shared.signedIn, hasPendingStep else { return }
         if let core {
             core.setConfig(config: AppSettings.shared.managerConfig)
-            run { listener in _ = try? core.resumeTurn(host: AppManagerHost(), listener: listener) }
+            run { listener in (try? core.resumeTurn(host: AppManagerHost(), listener: listener)) != nil }
         } else if let agent, let host = document?.host {
             agent.setConfig(config: AppSettings.shared.modelConfig(provider: provider))
             agent.setModeler(config: AppSettings.shared.modelerConfig)
-            run { listener in _ = try? agent.resumeTurn(host: host, listener: listener) }
+            run { listener in (try? agent.resumeTurn(host: host, listener: listener)) != nil }
         }
     }
 
     /// Runs a turn of the core off the main thread, with its events coming back here.
-    private func run(_ turn: @escaping @Sendable (Listener) -> Void) {
+    private func run(_ turn: @escaping @Sendable (Listener) -> Bool) {
         running = true
+        endedCleanly = false
+        stopAsked = false
         let listener = Listener { [weak self] json in
             Task { @MainActor in
                 guard let ev = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return }
@@ -232,9 +287,10 @@ final class AgentSession {
             }
         }
         Task.detached(priority: .userInitiated) { [weak self] in
-            turn(listener)
+            let ok = turn(listener)
             await MainActor.run {
                 guard let self else { return }
+                self.endedCleanly = ok && !self.stopAsked
                 self.endThinking()
                 self.running = false
                 self.nameThread()
@@ -243,11 +299,14 @@ final class AgentSession {
                 self.document?.refreshGit()
                 self.document?.refreshFiles()
                 self.document?.refreshPending()
+                // Another of the board's chats is on screen: its list shows this one has finished.
+                if let doc = self.ownDocument, doc.agent !== self { doc.agent.refreshChats() }
+                self.flushQueue()
             }
         }
     }
 
-    func cancel() { agent?.cancel(); core?.cancel() }
+    func cancel() { stopAsked = true; agent?.cancel(); core?.cancel() }
 
     /// The agent asked something (`ask_user`) and is waiting: the next message is the answer.
     var awaitingAnswer: Bool { !running && items.last?.kind == .question }
@@ -299,14 +358,21 @@ final class AgentSession {
     func send(_ message: String? = nil) {
         let text = (message ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         let doc = document
-        guard !text.isEmpty, !running, isManager || (doc != nil && agent != nil) else { return }
+        guard !text.isEmpty, isManager || (doc != nil && agent != nil) else { return }
+        if running {
+            // The agent gets it with its next model call; the turn carries on with it.
+            if message == nil { draft = "" }
+            queued.append(text)
+            agent?.queueMessage(text: text)
+            return
+        }
         if provider == "aiproxy", !AIProxy.shared.signedIn {
             items.append(Item(id: UUID().uuidString, kind: .error, text: "Sign in to Traces AI to use the agent.", proxyStatus: 401))
             return
         }
         // Intelligram tells the user when a reply is ready and the app is away: ask the first time it is used.
         if provider == "aiproxy" { Push.shared.askOnce() }
-        draft = ""
+        if message == nil || message == draft { draft = "" }
         lastRequest = text
         // The core saves the message with the thread but doesn't send it back as an event.
         items.append(Item(id: UUID().uuidString, kind: .user, text: text))
@@ -314,12 +380,12 @@ final class AgentSession {
         let context = boardContext
         if let core {
             core.setConfig(config: AppSettings.shared.managerConfig)
-            run { listener in _ = try? core.runTurn(message: text, context: context, host: AppManagerHost(), listener: listener) }
+            run { listener in (try? core.runTurn(message: text, context: context, host: AppManagerHost(), listener: listener)) != nil }
         } else if let agent, let doc {
             agent.setConfig(config: AppSettings.shared.modelConfig(provider: provider))
             agent.setModeler(config: AppSettings.shared.modelerConfig)
             let host = doc.host!
-            run { listener in _ = try? agent.runTurn(message: text, context: context, host: host, listener: listener) }
+            run { listener in (try? agent.runTurn(message: text, context: context, host: host, listener: listener)) != nil }
         }
     }
 
@@ -356,7 +422,14 @@ final class AgentSession {
                 items.append(Item(id: UUID().uuidString, kind: .thinking, text: t))
             }
         case "user":
-            items.append(Item(id: UUID().uuidString, kind: .user, text: ev["text"] as? String ?? ""))
+            // Live: a queued message the agent has just taken.
+            let text = ev["text"] as? String ?? ""
+            if live {
+                endThinking()
+                if let i = queued.firstIndex(of: text) { queued.remove(at: i) }
+                lastRequest = text
+            }
+            items.append(Item(id: UUID().uuidString, kind: .user, text: text))
         case "text":
             let t = ev["text"] as? String ?? ""
             items.append(Item(id: UUID().uuidString, kind: .text, text: t, usage: pendingUsage))
@@ -404,7 +477,6 @@ final class AgentSession {
             }
         case "done":
             endThinking()
-            running = false
             if let s = ev["summary"] as? String, !s.isEmpty { lastSummary = s }
         default:
             break

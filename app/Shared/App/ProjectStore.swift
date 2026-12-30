@@ -283,6 +283,40 @@ final class ProjectStore {
         reload()
     }
 
+    struct RenameError: LocalizedError {
+        var errorDescription: String?
+    }
+
+    /// Give a board in the library another name: its folder is renamed (the board's name is its
+    /// folder's), and its picture follows. Not while it is open, and not for folders opened from elsewhere.
+    @discardableResult
+    func rename(_ item: Item, to name: String) throws -> URL {
+        let new = name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        guard !new.isEmpty, !new.hasPrefix(".") else { throw RenameError(errorDescription: "Give the board a name.") }
+        guard new != item.name else { return item.url }
+        guard !item.external else { throw RenameError(errorDescription: "This board's folder is outside Traces: rename the folder itself.") }
+        let open = AppRouter.shared.documents.contains { $0.url.standardizedFileURL.path == item.url.standardizedFileURL.path }
+        guard !open else { throw RenameError(errorDescription: "\(item.name) is open. Close it first, then rename it.") }
+        let fm = FileManager.default
+        let dest = item.url.deletingLastPathComponent().appendingPathComponent(new, isDirectory: true)
+        // A change of capitals only is the same folder on most disks: it goes by way of another name.
+        let sameFolder = new.lowercased() == item.name.lowercased()
+        guard sameFolder || !fm.fileExists(atPath: dest.path) else { throw RenameError(errorDescription: "There is already a board called \(new).") }
+        let (oldPicture, oldCircuit) = (Thumbnails.url(for: item.url), Thumbnails.circuitURL(for: item.url))
+        if sameFolder {
+            let via = item.url.deletingLastPathComponent().appendingPathComponent(".renaming-\(UUID().uuidString)", isDirectory: true)
+            try fm.moveItem(at: item.url, to: via)
+            do { try fm.moveItem(at: via, to: dest) } catch { try? fm.moveItem(at: via, to: item.url); throw error }
+        } else {
+            try fm.moveItem(at: item.url, to: dest)
+        }
+        try? fm.moveItem(at: oldPicture, to: Thumbnails.url(for: dest))
+        try? fm.moveItem(at: oldCircuit, to: Thumbnails.circuitURL(for: dest))
+        if AppRouter.shared.lastBoard == item.name { AppRouter.shared.lastBoard = new }
+        reload()
+        return dest
+    }
+
     private func bookmarks() -> [Data] { UserDefaults.standard.array(forKey: bookmarksKey) as? [Data] ?? [] }
 
     private var bookmarkCreateOptions: URL.BookmarkCreationOptions {

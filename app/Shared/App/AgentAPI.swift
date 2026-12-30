@@ -160,8 +160,10 @@ final class AgentAPI {
             return .json(["cancelled": agent.running])
         case ("POST", "/v1/agent/new"):
             guard let agent = session(req) else { return noProject(req) }
-            guard !agent.running else { return .error(409, "The agent is busy; cancel it first.") }
-            agent.newThread()
+            // A board's running chat carries on behind the new one; the manager has one chat at a time.
+            if let doc = document(req), !agent.isManager { doc.newChat() }
+            else if agent.running { return .error(409, "The agent is busy; cancel it first.") }
+            else { agent.newThread() }
             return .json(["ok": true])
         default:
             return .error(404, "No such endpoint: \(req.method) \(path). See GET /v1/help.")
@@ -203,7 +205,8 @@ final class AgentAPI {
             "open": open,
             "path": doc.project.rootPath(),
             "branch": doc.branch,
-            "agent_running": doc.agent.running,
+            "agent_running": doc.agentBusy,
+            "running_chats": doc.runningChats.sorted(),
             "agent_model": doc.agent.modelLabel,
             "pending_change": doc.pendingChange != nil,
             "components": doc.circuit.components.count,
@@ -214,13 +217,24 @@ final class AgentAPI {
     /// `POST /v1/agent {"message": "...", "wait": 600, "new_thread": false}`: runs a turn of the
     /// built-in agent, shown live in the app's agent panel, and returns its answer.
     private func ask(_ req: HTTPRequest) async -> HTTPResponse {
-        guard let agent = session(req) else { return noProject(req) }
+        guard var agent = session(req) else { return noProject(req) }
         let body = (try? JSONSerialization.jsonObject(with: req.body) as? [String: Any]) ?? [:]
         guard let message = (body["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else {
             return .error(400, "Send JSON like {\"message\": \"Add a status LED on GPIO2\"}.")
         }
-        guard !agent.running else { return .error(409, "The agent is already working on something; wait for it (GET /v1/agent) or cancel it.") }
-        if body["new_thread"] as? Bool == true { agent.newThread() }
+        if body["new_thread"] as? Bool == true {
+            // A board's running chat carries on; the new one runs beside it.
+            if let doc = document(req), !agent.isManager { doc.newChat(); agent = doc.agent }
+            else if agent.running { return .error(409, "The agent is already working on something; wait for it (GET /v1/agent) or cancel it.") }
+            else { agent.newThread() }
+        } else if agent.running {
+            // Sent while it works: the agent gets it with its next step.
+            agent.send(message)
+            var out = turn(agent, req)
+            out["queued"] = agent.queued
+            out["note"] = "Queued: the agent reads it with its next step. Poll GET /v1/agent until running is false."
+            return .json(out, status: 202)
+        }
         let wait = min(max((body["wait"] as? NSNumber)?.doubleValue ?? 600, 0), 1800)
         agent.send(message)
         guard agent.running else { return .error(500, "The agent didn't start. Check the model and API key in Traces' Settings.") }
@@ -265,7 +279,7 @@ final class AgentAPI {
     private func callTool(_ name: String, _ req: HTTPRequest) async -> HTTPResponse {
         let body = req.body
         guard let doc = document(req), let host = doc.host else { return noProject(req) }
-        guard !doc.agent.running else { return .error(409, "The built-in agent is working on this project; wait for it or cancel it.") }
+        guard !doc.agentBusy else { return .error(409, "The built-in agent is working on this project; wait for it or cancel it.") }
         let project = doc.project
         let args = String(decoding: body, as: UTF8.self)
         doc.flushTouchCommit()
