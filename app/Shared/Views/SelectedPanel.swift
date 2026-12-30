@@ -80,7 +80,7 @@ struct SelectedPanel: View {
     }
 
     @ViewBuilder private var boardSize: some View {
-        if doc.engineReady, doc.compileMs != nil { BoardSizeCard(doc: doc) }
+        if doc.engineReady, doc.compileMs != nil { BoardsList(doc: doc) }
     }
 
     private var header: some View {

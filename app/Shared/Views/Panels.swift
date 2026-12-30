@@ -39,11 +39,73 @@ struct FilesList: View {
     }
 }
 
+extension CircuitModel.Component {
+    /// The letters a part's name starts with, in capitals: "R" for R12, "LED" for LED1, "#" when it starts with none.
+    var prefix: String {
+        let letters = name.prefix { $0.isLetter }
+        return letters.isEmpty ? "#" : letters.uppercased()
+    }
+}
+
+/// The parts list's prefixes as chips with how many parts each has: tap one to list only those
+/// parts, tap it again (or All) for every part. Shown when more than five parts have more than one prefix
+/// between them.
+struct PrefixChips: View {
+    @Environment(\.palette) private var palette
+    var components: [CircuitModel.Component]
+    @Binding var selection: String?
+
+    private var groups: [(prefix: String, count: Int)] {
+        Dictionary(grouping: components, by: \.prefix).map { ($0.key, $0.value.count) }
+            .sorted { $0.prefix.localizedStandardCompare($1.prefix) == .orderedAscending }
+    }
+
+    var body: some View {
+        let groups = groups
+        if groups.count > 1, components.count > 5 {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    chip("All", count: components.count, on: selection == nil) { selection = nil }
+                    ForEach(groups, id: \.prefix) { g in
+                        chip(g.prefix, count: g.count, on: selection == g.prefix) { selection = selection == g.prefix ? nil : g.prefix }
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            // A prefix whose parts are all gone (deleted, renamed) stops filtering.
+            .onChange(of: groups.map(\.prefix)) { _, now in
+                if let s = selection, !now.contains(s) { selection = nil }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Filter parts by prefix")
+        }
+    }
+
+    private func chip(_ title: String, count: Int, on: Bool, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.snappy(duration: 0.2)) { action() } } label: {
+            HStack(spacing: 5) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text("\(count)").font(.caption.weight(.medium)).foregroundStyle(on ? palette.accent.opacity(0.8) : Color.secondary.opacity(0.7))
+            }
+            .padding(.horizontal, 11).frame(height: 32)
+            .foregroundStyle(on ? palette.accent : Color.secondary)
+            .background(on ? palette.accent.opacity(0.16) : Color.primary.opacity(0.06), in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title == "All" ? "All parts, \(count)" : "\(title), \(count) parts")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
 struct ComponentsList: View {
     @Environment(\.palette) private var palette
 
     @Bindable var doc: DocumentModel
     var filter = ""
+    /// Only parts whose name starts with these letters ("R" for R1, R2…); nil shows all.
+    var prefix: String? = nil
     var addPart: () -> Void = {}
     var ask: () -> Void = {}
     @State private var info: String?
@@ -51,7 +113,7 @@ struct ComponentsList: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            let comps = doc.circuit.components.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) || $0.displayPart.localizedCaseInsensitiveContains(filter) || (doc.note(for: $0.name)?.purpose ?? "").localizedCaseInsensitiveContains(filter) }
+            let comps = doc.circuit.components.filter { prefix == nil || $0.prefix == prefix }.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) || $0.displayPart.localizedCaseInsensitiveContains(filter) || (doc.note(for: $0.name)?.purpose ?? "").localizedCaseInsensitiveContains(filter) }
             if doc.circuit.components.isEmpty {
                 if doc.compiling || !doc.engineReady { Text("Compiling…").foregroundStyle(Theme.muted).font(.callout).padding(12) }
                 else { empty }
@@ -284,22 +346,62 @@ struct VariablesCard: View {
     }
 }
 
-/// The board's width and height (mm), editable: type a size (or an expression) and press return.
-/// Sits above the parts list and on the Selected page while nothing is selected.
+/// Every board of the project with its size: the drawer's Board section, and the Selected page while
+/// nothing is selected. A panel's sheet is listed after its boards (its size follows from them).
+struct BoardsList: View {
+    @Bindable var doc: DocumentModel
+
+    var body: some View {
+        let boards = doc.circuit.boards
+        VStack(alignment: .leading, spacing: 8) {
+            if doc.engineReady, doc.compileMs != nil {
+                ForEach(Array(boards.enumerated()), id: \.offset) { i, _ in
+                    BoardSizeCard(doc: doc, index: i)
+                }
+                if let sheet = doc.circuit.panel {
+                    HStack(spacing: 8) {
+                        Label("Panel sheet", systemImage: "square.grid.2x2").font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 4)
+                        Text("\(fmt(Double(sheet.width), 2)) × \(fmt(Double(sheet.height), 2)) mm")
+                            .font(Theme.mono(14)).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14).frame(minHeight: 44)
+                    .background(.primary.opacity(0.06), in: .rect(cornerRadius: 16, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                }
+            } else {
+                Text("Compiling…").foregroundStyle(Theme.muted).font(.callout).padding(12)
+            }
+        }
+    }
+}
+
+/// One board's width and height (mm), editable: type a size (or an expression) and press return.
+/// With several boards each card carries the board's name and what it holds.
 struct BoardSizeCard: View {
     @Environment(\.palette) private var palette
     @Bindable var doc: DocumentModel
+    var index = 0
     @State private var w = ""
     @State private var h = ""
     @FocusState private var focus: Field?
     enum Field { case w, h }
 
-    private var size: CGSize { doc.circuit.boardSize }
+    private var board: CircuitModel.Board? { doc.circuit.boards.indices.contains(index) ? doc.circuit.boards[index] : nil }
+    private var size: CGSize { board?.size ?? .zero }
+    private var several: Bool { doc.circuit.boards.count > 1 }
 
     var body: some View {
         HStack(spacing: 8) {
-            Label("Board size", systemImage: "arrow.up.left.and.arrow.down.right")
-                .font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
+            VStack(alignment: .leading, spacing: 2) {
+                if several {
+                    Text(board?.name ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
+                } else {
+                    Label("Board size", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
+                }
+                if several { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            }
             Spacer(minLength: 4)
             field("Width", $w, .w)
             Text("×").foregroundStyle(.secondary)
@@ -314,6 +416,18 @@ struct BoardSizeCard: View {
         .onChange(of: focus) { _, f in if f == nil { commit() } }
     }
 
+    /// "12 parts · 8 mm over main".
+    private var detail: String {
+        guard let board else { return "" }
+        let n = doc.circuit.components.filter { $0.board == index }.count
+        var out = n == 1 ? "1 part" : "\(n) parts"
+        if let cid = board.carrier {
+            let carrier = doc.circuit.boards.first { $0.id == cid } ?? doc.circuit.boards.first
+            out += " · \(fmt(board.gap, 2)) mm \(board.faceDown ? "over, face down on" : "over") \(carrier?.name ?? "its carrier")"
+        }
+        return out
+    }
+
     private func field(_ label: String, _ text: Binding<String>, _ f: Field) -> some View {
         TextField(label, text: text)
             .textFieldStyle(.plain).font(Theme.mono(15)).multilineTextAlignment(.center)
@@ -325,7 +439,7 @@ struct BoardSizeCard: View {
             #if os(iOS)
             .keyboardType(.numbersAndPunctuation)
             #endif
-            .accessibilityLabel("Board \(label.lowercased()) in millimetres")
+            .accessibilityLabel("\(several ? board?.name ?? "Board" : "Board") \(label.lowercased()) in millimetres")
     }
 
     private func load() { w = fmt(Double(size.width), 3); h = fmt(Double(size.height), 3) }
@@ -335,7 +449,7 @@ struct BoardSizeCard: View {
             doc.show("Couldn't read that size", isError: true); load(); return
         }
         guard abs(nw - Double(size.width)) > 0.0005 || abs(nh - Double(size.height)) > 0.0005 else { load(); return }
-        Task { await doc.setBoardSize(width: nw, height: nh); load() }
+        Task { await doc.setBoardSize(board: index, width: nw, height: nh); load() }
     }
 }
 

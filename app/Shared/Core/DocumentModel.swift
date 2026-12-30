@@ -707,16 +707,21 @@ final class DocumentModel {
 
     // MARK: Board size
 
-    /// Resize the board (mm) where its source says how big it is: the variables its `<board>` reads
+    /// Resize a board (mm) where its source says how big it is: the variables its `<board>` reads
     /// (`boardW`, `boardH` in vars.ts) or the `width` / `height` written on the tag itself.
-    func setBoardSize(width: Double, height: Double) async {
+    /// `index` is the board's place in `circuit.boards`.
+    func setBoardSize(board index: Int = 0, width: Double, height: Double) async {
         guard width > 0, height > 0, width <= 2000, height <= 2000 else { show("A board side must be between 0 and 2000 mm", isError: true); return }
-        let entry = project.entryPath()
-        var src = text(of: entry, agentView: false)
-        var vars = text(of: "vars.ts", agentView: false)
-        guard let tag = src.range(of: #"<board\b[^>]*>"#, options: .regularExpression) else {
-            show("No <board> in \(entry): ask the agent to resize it", isError: true); return
+        let boards = circuit.boards
+        guard boards.indices.contains(index) else { return }
+        let several = boards.count > 1
+        let label = several ? "“\(boards[index].name)”" : "the board"
+        guard let (path, tag) = boardTag(index) else {
+            show(several ? "Couldn't tell which <board> in the code is \(label): ask the agent to resize it" : "No <board> in \(project.entryPath()): ask the agent to resize it", isError: true)
+            return
         }
+        var src = text(of: path, agentView: false)
+        var vars = text(of: "vars.ts", agentView: false)
         var board = String(src[tag])
         for (attr, value) in [("width", width), ("height", height)] {
             let number = fmt(value, 3)
@@ -735,21 +740,59 @@ final class DocumentModel {
             }
         }
         src.replaceSubrange(tag, with: board)
-        let before = snapshotFiles([entry, "vars.ts"])
+        let before = snapshotFiles([path, "vars.ts"])
         lastOwnWrite = Date()
-        if src != before[entry] ?? nil { try? project.writeFile(path: entry, content: src) }
+        if src != before[path] ?? nil { try? project.writeFile(path: path, content: src) }
         if vars != (before["vars.ts"] ?? nil) ?? "" { try? project.writeFile(path: "vars.ts", content: vars) }
         loadVariables()
         editorRevision += 1
-        if await compileNow() {
-            pushUndo(UndoEntry(label: "Resize board", files: before))
-            noteTouchEdit("resized the board to \(fmt(width, 3)) × \(fmt(height, 3)) mm")
+        let compiled = await compileNow()
+        // The tag was picked by name or by order: make sure the board meant is the one that changed.
+        let now = circuit.boards
+        let hit = now.indices.contains(index) && abs(now[index].size.width - width) < 0.01 && abs(now[index].size.height - height) < 0.01
+        if compiled, hit {
+            pushUndo(UndoEntry(label: several ? "Resize \(boards[index].name)" : "Resize board", files: before))
+            noteTouchEdit("resized \(label) to \(fmt(width, 3)) × \(fmt(height, 3)) mm")
             fitRequested += 1
+            // Boards drawn from one tag (the same board several times in a panel) change together.
+            let others = now.indices.filter { $0 != index && $0 < boards.count && now[$0].size != boards[$0].size }.count
+            if others > 0 { show("\(others + 1) boards share this size in the code, so they were resized together", isError: false) }
         } else {
             restore(before)
             await compileNow()
-            show("Board size not changed: \(compileErrors.first?.message ?? "compile failed")", isError: true)
+            show(compiled ? "Couldn't tell which <board> in the code is \(label): ask the agent to resize it"
+                          : "Board size not changed: \(compileErrors.first?.message ?? "compile failed")", isError: true)
         }
+    }
+
+    /// The `<board>` or `<mountedboard>` tag a board of the circuit is written as: the one with its
+    /// name, the only one there is, or the one in its place when there is a tag for every board.
+    private func boardTag(_ index: Int) -> (path: String, range: Range<String.Index>)? {
+        let entry = project.entryPath()
+        let paths = [entry] + files.map(\.path).filter { $0 != entry && ($0.hasSuffix(".tsx") || $0.hasSuffix(".jsx")) }.sorted()
+        var tags: [(path: String, range: Range<String.Index>, text: String, mounted: Bool)] = []
+        for path in paths {
+            let src = text(of: path, agentView: false)
+            for m in src.matches(of: #/<(board|mountedboard)\b[^>]*>/#) {
+                tags.append((path, m.range, String(m.output.0), m.output.1 == "mountedboard"))
+            }
+        }
+        let boards = circuit.boards
+        if boards.count > 1 {
+            let name = NSRegularExpression.escapedPattern(for: boards[index].name)
+            let named = tags.filter { $0.text.range(of: #"\bname=(["']|\{["'`])\#(name)["'`]"#, options: .regularExpression) != nil }
+            if named.count == 1 { return (named[0].path, named[0].range) }
+            // Not named in the code (a component drawn several times with its name passed in): the
+            // one tag that isn't another board's.
+            let others = boards.indices.filter { $0 != index }.map { NSRegularExpression.escapedPattern(for: boards[$0].name) }
+            let free = tags.filter { t in !others.contains { t.text.range(of: #"\bname=(["']|\{["'`])\#($0)["'`]"#, options: .regularExpression) != nil } }
+            if named.isEmpty, free.count == 1 { return (free[0].path, free[0].range) }
+        }
+        if tags.count == 1 { return (tags[0].path, tags[0].range) }
+        // The circuit lists carriers before mounted boards.
+        let ordered = tags.filter { !$0.mounted } + tags.filter(\.mounted)
+        if boards.count > 1, ordered.count == boards.count { return (ordered[index].path, ordered[index].range) }
+        return boards.count == 1 ? tags.first.map { ($0.path, $0.range) } : nil
     }
 
     /// Evaluate a number-field expression with project variables (`boardW / 2 - 3`).

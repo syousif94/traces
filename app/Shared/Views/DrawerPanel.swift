@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum DrawerTab: String, CaseIterable { case parts = "Parts", layers = "Layers", files = "Files", history = "History" }
+enum DrawerTab: String, CaseIterable { case parts = "Parts", board = "Board", layers = "Layers", files = "Files", history = "History" }
 
 /// The editor half of the sidebar (Nurby's drawer): project menu with branch and save state,
 /// undo / redo, hide, then the parts on the board, layers, files and history. It draws no glass of
@@ -19,13 +19,14 @@ struct DrawerPanel: View {
     var ask: () -> Void = {}
     var openSettings: () -> Void
     @State private var filter = ""
+    @State private var prefix: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 // Docked along the bottom, the header (and the panel's margin above it) drags to resize the panels.
                 header.padding(.top, 12).dockGrip().padding(.top, -12)
-                GlassTabs(tabs: tabs, selection: $tab) { $0.rawValue }
+                GlassTabs(tabs: tabs, selection: $tab) { $0 == .board && doc.circuit.boards.count > 1 ? "Boards" : $0.rawValue }
             }
             .padding([.horizontal, .top], 12)
 
@@ -33,6 +34,7 @@ struct DrawerPanel: View {
                 Group {
                     switch tab {
                     case .parts: parts
+                    case .board: BoardsList(doc: doc)
                     case .layers: LayersList(doc: doc)
                     case .files: FilesList(doc: doc) { doc.viewMode = .code }
                     case .history: HistoryList(doc: doc)
@@ -68,7 +70,7 @@ struct DrawerPanel: View {
         }
     }
 
-    /// Parts and history always; layers on the PCB, files in the code view.
+    /// Parts, the board's size and history always; layers on the PCB, files in the code view.
     private var tabs: [DrawerTab] {
         DrawerTab.allCases.filter {
             switch $0 {
@@ -151,13 +153,13 @@ struct DrawerPanel: View {
 
     @ViewBuilder private var parts: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if doc.engineReady, doc.compileMs != nil { BoardSizeCard(doc: doc) }
             if doc.circuit.components.count > 8 {
                 TextField("Filter", text: $filter)
                     .textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 36)
                     .background(.primary.opacity(0.06), in: .capsule)
             }
-            ComponentsList(doc: doc, filter: filter, addPart: addPart, ask: ask)
+            PrefixChips(components: doc.circuit.components, selection: $prefix)
+            ComponentsList(doc: doc, filter: filter, prefix: doc.circuit.components.count > 5 ? prefix : nil, addPart: addPart, ask: ask)
             VariablesCard(doc: doc)
         }
     }
