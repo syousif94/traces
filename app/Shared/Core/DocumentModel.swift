@@ -284,7 +284,7 @@ final class DocumentModel {
 
     // MARK: Part notes
 
-    func note(for name: String) -> PartNote? { partNotes[name] }
+    func note(for name: String) -> PartNote? { partNotes[name] ?? circuit.component(named: name)?.sourceName.flatMap { partNotes[$0] } }
 
     /// Change a part's notes and commit them on main.
     func updateNote(_ name: String, _ change: (inout PartNote) -> Void) {
@@ -508,10 +508,15 @@ final class DocumentModel {
     }
 
     func revealInSource(_ name: String) {
-        let pattern = "name=\"\(name)\""
+        // One of several parts with this name: look from its board's tag on, when the code names it.
+        let part = circuit.component(named: name)
+        let pattern = "name=\"\(part?.sourceName ?? name)\""
+        let board = part.flatMap { c in c.sourceName == nil ? nil : "name=\"\(circuit.boards[min(c.board, circuit.boards.count - 1)].name)\"" }
         for f in files where f.path.hasSuffix(".tsx") {
             let t = text(of: f.path)
-            if let r = t.range(of: pattern) {
+            let from = board.flatMap { t.range(of: $0)?.upperBound } ?? t.startIndex
+            if board != nil, from == t.startIndex, files.contains(where: { $0.path.hasSuffix(".tsx") && text(of: $0.path).contains(board!) }) { continue }
+            if let r = t.range(of: pattern, range: from..<t.endIndex) {
                 let line = t[..<r.lowerBound].filter { $0 == "\n" }.count + 1
                 open(f.path, line: line)
                 return

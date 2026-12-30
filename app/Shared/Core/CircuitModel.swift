@@ -8,7 +8,11 @@ struct CircuitModel: Sendable {
 
     struct Component: Sendable, Identifiable {
         var id: String { name }
+        /// What the app knows the part by. A name several parts have (the same board drawn twice, an
+        /// R1 on each board) gets its board in front: "s1.R1". The core's `set_placement` reads that too.
         var name: String
+        /// The name as the code has it ("R1"), when `name` carries the board.
+        var sourceName: String?
         var ftype: String
         var mpn: String?
         var value: String?
@@ -351,6 +355,21 @@ struct CircuitModel: Sendable {
                 },
                 pins: (pinsBySource[sid] ?? []).sorted { ($0.number ?? .max, $0.name) < ($1.number ?? .max, $1.name) }))
         }
+        // Parts that share a name are told apart by their board.
+        let sourceIds = (byType["pcb_component"] ?? []).compactMap { p in str(p["source_component_id"]).flatMap { sid in str(sources[sid]?["name"]).map { _ in sid } } }
+        let shared = Set(Dictionary(grouping: components, by: \.name).filter { $0.value.count > 1 }.keys)
+        var nameBySource: [String: String] = [:]
+        if boards.count > 1, !shared.isEmpty {
+            var taken = Set(components.map(\.name))
+            for i in components.indices where shared.contains(components[i].name) {
+                let full = "\(boards[min(components[i].board, boards.count - 1)].name).\(components[i].name)"
+                guard !taken.contains(full) else { continue }
+                taken.insert(full)
+                components[i].sourceName = components[i].name
+                components[i].name = full
+            }
+        }
+        for (i, sid) in sourceIds.enumerated() where i < components.count { nameBySource[sid] = components[i].name }
         components.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
         for p in byType["pcb_smtpad"] ?? [] {
@@ -441,7 +460,7 @@ struct CircuitModel: Sendable {
 
         // Schematic
         let schCompIdToName: [String: String] = Dictionary((byType["schematic_component"] ?? []).compactMap { e in
-            guard let id = str(e["schematic_component_id"]), let sid = str(e["source_component_id"]), let n = str(sources[sid]?["name"]) else { return nil }
+            guard let id = str(e["schematic_component_id"]), let sid = str(e["source_component_id"]), let n = nameBySource[sid] ?? str(sources[sid]?["name"]) else { return nil }
             return (id, n)
         }, uniquingKeysWith: { a, _ in a })
         for p in byType["schematic_port"] ?? [] {

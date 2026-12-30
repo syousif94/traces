@@ -188,16 +188,39 @@ impl Project {
         let files = self.source_files(inner, agent);
         // 1. Find the JSX element that declares this component.
         let mut decl: Option<(String, usize, usize)> = None;
-        for (path, src) in &files {
-            if !(path.ends_with(".tsx") || path.ends_with(".jsx")) {
-                continue;
-            }
-            if let Some((s, e)) = find_element(src, name) {
-                decl = Some((path.clone(), s, e));
-                break;
+        // One of several parts with the same name, told apart by its board (`s1.R1`).
+        let on_board = circuit::board_qualified(&cj, name);
+        if let Some((board, part)) = on_board {
+            let boards: Vec<&str> = circuit::elements(&cj).iter().filter(|e| e["type"] == "pcb_board").filter_map(|e| e["board_name"].as_str()).collect();
+            let mut paths: Vec<&String> = files.keys().filter(|p| p.ends_with(".tsx") || p.ends_with(".jsx")).collect();
+            paths.sort();
+            let found: Vec<(String, usize, usize, Option<String>)> = paths
+                .iter()
+                .flat_map(|p| elements_on_boards(&files[*p], part).into_iter().map(|(s, e, b)| ((*p).clone(), s, e, b)))
+                .collect();
+            // The one inside the <board> with that name; else the only one whose <board> isn't another's.
+            let named: Vec<_> = found.iter().filter(|f| f.3.as_deref() == Some(board)).collect();
+            let free: Vec<_> = found.iter().filter(|f| !f.3.as_deref().is_some_and(|b| boards.contains(&b))).collect();
+            let pick = if named.len() == 1 { Some(named[0]) } else if named.is_empty() && free.len() == 1 { Some(free[0]) } else { None };
+            let Some(f) = pick else {
+                return Err(CoreError::Invalid(format!(
+                    "several parts are called {part}, and the code doesn't show which one is on {board}: give the boards and parts their own names, or move it in the source"
+                )));
+            };
+            decl = Some((f.0.clone(), f.1, f.2));
+        } else {
+            for (path, src) in &files {
+                if !(path.ends_with(".tsx") || path.ends_with(".jsx")) {
+                    continue;
+                }
+                if let Some((s, e)) = find_element(src, name) {
+                    decl = Some((path.clone(), s, e));
+                    break;
+                }
             }
         }
-        let uses_manual_edits = files.iter().any(|(p, s)| p.ends_with(".tsx") && s.contains("manual-edits.json"));
+        // manual-edits.json finds a part by its name alone, so a part on a named board goes in the source.
+        let uses_manual_edits = on_board.is_none() && files.iter().any(|(p, s)| p.ends_with(".tsx") && s.contains("manual-edits.json"));
         let write = |me: &Self, inner: &mut Inner, path: &str, content: String| -> Result<()> {
             if agent { me.agent_write(inner, path, Some(content), &format!("move {name}")) } else { me.disk_write(path, &content) }
         };
@@ -279,36 +302,90 @@ fn parse_mm(v: &str) -> Option<f64> {
 
 /// Byte span of the JSX element (opening tag) whose `name` attribute is `name`.
 pub(crate) fn find_element(src: &str, name: &str) -> Option<(usize, usize)> {
-    let re = Regex::new(&format!(r#"\bname\s*=\s*(?:"{0}"|'{0}'|\{{\s*"{0}"\s*\}})"#, regex::escape(name))).ok()?;
+    find_elements(src, name).into_iter().next()
+}
+
+/// Every opening tag whose `name` attribute is `name`, in source order.
+fn find_elements(src: &str, name: &str) -> Vec<(usize, usize)> {
+    let Ok(re) = Regex::new(&format!(r#"\bname\s*=\s*(?:"{0}"|'{0}'|\{{\s*"{0}"\s*\}})"#, regex::escape(name))) else { return vec![] };
+    let mut out = vec![];
     for m in re.find_iter(src) {
         // Walk back to the '<' that opens this tag.
-        let before = &src[..m.start()];
-        let lt = before.rfind('<')?;
+        let Some(lt) = src[..m.start()].rfind('<') else { continue };
         if !src[lt + 1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
             continue;
         }
-        // Walk forward to the end of the opening tag, skipping braces and strings.
-        let bytes = src.as_bytes();
-        let (mut i, mut depth, mut quote) = (lt + 1, 0i32, 0u8);
-        while i < bytes.len() {
-            let c = bytes[i];
-            if quote != 0 {
-                if c == quote {
-                    quote = 0;
-                }
-            } else if c == b'"' || c == b'\'' || c == b'`' {
-                quote = c;
-            } else if c == b'{' {
-                depth += 1;
-            } else if c == b'}' {
-                depth -= 1;
-            } else if c == b'>' && depth == 0 {
-                return Some((lt, i + 1));
-            }
-            i += 1;
+        if let Some(end) = tag_end(src, lt) {
+            out.push((lt, end));
         }
     }
+    out
+}
+
+/// Where the opening tag that starts at `lt` ends (after its `>`), skipping braces and strings.
+fn tag_end(src: &str, lt: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let (mut i, mut depth, mut quote) = (lt + 1, 0i32, 0u8);
+    while i < bytes.len() {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == quote {
+                quote = 0;
+            }
+        } else if c == b'"' || c == b'\'' || c == b'`' {
+            quote = c;
+        } else if c == b'{' {
+            depth += 1;
+        } else if c == b'}' {
+            depth -= 1;
+        } else if c == b'>' && depth == 0 {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
     None
+}
+
+/// The opening tags named `name`, each with the name written on the `<board>` or `<mountedboard>`
+/// it sits in (None when that tag has no name in quotes, or it is in no board).
+fn elements_on_boards(src: &str, name: &str) -> Vec<(usize, usize, Option<String>)> {
+    // Board tags as they open and close, in order.
+    let re = Regex::new(r"<(/?)(board|mountedboard)\b").unwrap();
+    let mut marks: Vec<(usize, bool, Option<String>)> = vec![]; // (at, opens, name)
+    for m in re.captures_iter(src) {
+        let at = m.get(0).unwrap().start();
+        if &m[1] == "/" {
+            marks.push((at, false, None));
+        } else if let Some(end) = tag_end(src, at) {
+            let tag = &src[at..end];
+            if !tag.ends_with("/>") {
+                let name = attr_value(tag, "name").and_then(|v| {
+                    let v = v.trim_matches(|c| c == '{' || c == '}').trim();
+                    let q = v.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+                    (v.len() >= 2 && v.ends_with(q) && !v.contains('$')).then(|| v[1..v.len() - 1].to_string())
+                });
+                marks.push((at, true, name));
+            }
+        }
+    }
+    find_elements(src, name)
+        .into_iter()
+        .filter(|(s, _)| !src[*s..].starts_with("<board") && !src[*s..].starts_with("<mountedboard"))
+        .map(|(s, e)| {
+            let mut stack: Vec<&Option<String>> = vec![];
+            for (at, opens, n) in &marks {
+                if *at >= s {
+                    break;
+                }
+                if *opens {
+                    stack.push(n);
+                } else {
+                    stack.pop();
+                }
+            }
+            (s, e, stack.last().and_then(|n| (*n).clone()))
+        })
+        .collect()
 }
 
 /// Raw value text of `attr` in an opening tag: `{-24}`, `"3mm"`.
@@ -638,6 +715,34 @@ mod tests {
         assert_eq!(r, "<resistor name=\"R1\" resistance=\"1k\" pcbX={3} />");
         let r = set_attr(&src[find_element(src, "U3").unwrap().0..find_element(src, "U3").unwrap().1], "pcbRotation", "90");
         assert!(r.contains("\n    pcbRotation={90}\n  />"), "{r}");
+    }
+
+    #[test]
+    fn parts_by_board() {
+        let src = r#"const Sensor = (p) => (
+  <board name={p.name} width="20mm">
+    <resistor name="R1" resistance="1k" />
+  </board>
+)
+export default () => (
+  <panel>
+    <board name="main" width="50mm">
+      <resistor name="R1" resistance="10k" pcbX={-5} />
+      <mountedboard name='TOP' width="20mm">
+        <resistor name="R1" resistance="2k" />
+      </mountedboard>
+      <capacitor name="C1" />
+    </board>
+    <Sensor name="s1" />
+  </panel>
+)"#;
+        let found = elements_on_boards(src, "R1");
+        let boards: Vec<Option<&str>> = found.iter().map(|f| f.2.as_deref()).collect();
+        assert_eq!(boards, [None, Some("main"), Some("TOP")]);
+        assert!(src[found[1].0..found[1].1].contains("10k"));
+        assert_eq!(elements_on_boards(src, "C1")[0].2.as_deref(), Some("main"));
+        // A board's own name is not a part of that name.
+        assert!(elements_on_boards(src, "main").is_empty());
     }
 
     #[test]

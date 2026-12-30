@@ -24,17 +24,42 @@ pub struct ComponentPos {
     pub group_y: f64,
 }
 
-pub fn component_position(cj: &Value, name: &str) -> Option<ComponentPos> {
+/// A part named as the app names one of several with the same name: `board.part` (`s1.R1`), the
+/// board being a `pcb_board`'s `board_name`. None when a part has that whole name itself, or no
+/// board is called that.
+pub fn board_qualified<'a>(cj: &Value, name: &'a str) -> Option<(&'a str, &'a str)> {
+    if find_by(cj, "source_component", "name", name).is_some() {
+        return None;
+    }
+    name.match_indices('.').map(|(i, _)| (&name[..i], &name[i + 1..])).find(|(b, n)| !n.is_empty() && find_by(cj, "pcb_board", "board_name", b).is_some())
+}
+
+/// The placed part with this name; `board.part` picks the one on that board.
+fn pcb_component<'a>(cj: &'a Value, name: &str) -> Option<&'a Value> {
+    if let Some((board, part)) = board_qualified(cj, name) {
+        let bid = find_by(cj, "pcb_board", "board_name", board)?["pcb_board_id"].as_str()?;
+        return elements(cj).iter().find(|e| {
+            ty(e) == "pcb_component"
+                && e["pcb_board_id"].as_str() == Some(bid)
+                && e["source_component_id"].as_str().and_then(|sid| find_by(cj, "source_component", "source_component_id", sid)).is_some_and(|s| s["name"].as_str() == Some(part))
+        });
+    }
     let src = find_by(cj, "source_component", "name", name)?;
-    let sid = src["source_component_id"].as_str()?;
-    let pcb = find_by(cj, "pcb_component", "source_component_id", sid)?;
+    find_by(cj, "pcb_component", "source_component_id", src["source_component_id"].as_str()?)
+}
+
+pub fn component_position(cj: &Value, name: &str) -> Option<ComponentPos> {
+    let pcb = pcb_component(cj, name)?;
     let (mut gx, mut gy) = (0.0, 0.0);
-    if let Some(gid) = pcb["pcb_group_id"].as_str() {
-        if let Some(g) = find_by(cj, "pcb_group", "pcb_group_id", gid) {
-            let c = if g["anchor_position"].is_object() { &g["anchor_position"] } else { &g["center"] };
-            gx = c["x"].as_f64().unwrap_or(0.0);
-            gy = c["y"].as_f64().unwrap_or(0.0);
-        }
+    let group = pcb["pcb_group_id"].as_str().and_then(|gid| find_by(cj, "pcb_group", "pcb_group_id", gid));
+    if let Some(g) = group {
+        let c = if g["anchor_position"].is_object() { &g["anchor_position"] } else { &g["center"] };
+        gx = c["x"].as_f64().unwrap_or(0.0);
+        gy = c["y"].as_f64().unwrap_or(0.0);
+    } else if let Some(b) = pcb["positioned_relative_to_pcb_board_id"].as_str().or(pcb["pcb_board_id"].as_str()).and_then(|id| find_by(cj, "pcb_board", "pcb_board_id", id)) {
+        // A part placed straight on a board that isn't in the middle (one of a panel's boards).
+        gx = b["center"]["x"].as_f64().unwrap_or(0.0);
+        gy = b["center"]["y"].as_f64().unwrap_or(0.0);
     }
     Some(ComponentPos {
         x: pcb["center"]["x"].as_f64()?,
@@ -176,4 +201,32 @@ fn board_name_of(cj: &Value, source_component: &Value) -> Value {
 
 fn round(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_with_one_name_on_two_boards() {
+        let cj = json!([
+            {"type": "pcb_board", "pcb_board_id": "b0", "board_name": "main", "center": {"x": -16.5, "y": -8.0}},
+            {"type": "pcb_board", "pcb_board_id": "b1", "board_name": "s1", "center": {"x": 20.0, "y": 5.0}},
+            {"type": "source_component", "source_component_id": "s0", "name": "R1"},
+            {"type": "source_component", "source_component_id": "s1", "name": "R1"},
+            {"type": "source_component", "source_component_id": "s2", "name": "U1.A"},
+            {"type": "pcb_component", "source_component_id": "s0", "pcb_board_id": "b0", "center": {"x": -21.5, "y": -8.0}},
+            {"type": "pcb_component", "source_component_id": "s1", "pcb_board_id": "b1", "center": {"x": 20.0, "y": 5.0}},
+        ]);
+        assert_eq!(board_qualified(&cj, "s1.R1"), Some(("s1", "R1")));
+        assert_eq!(board_qualified(&cj, "R1"), None);
+        assert_eq!(board_qualified(&cj, "U1.A"), None);
+        assert_eq!(board_qualified(&cj, "nope.R1"), None);
+        let p = component_position(&cj, "s1.R1").unwrap();
+        assert_eq!((p.x, p.y, p.group_x, p.group_y), (20.0, 5.0, 20.0, 5.0));
+        let p = component_position(&cj, "main.R1").unwrap();
+        assert_eq!((p.x, p.group_x, p.group_y), (-21.5, -16.5, -8.0));
+        // The bare name is still the first one.
+        assert_eq!(component_position(&cj, "R1").unwrap().x, -21.5);
+    }
 }
