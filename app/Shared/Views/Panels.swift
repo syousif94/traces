@@ -42,7 +42,7 @@ struct FilesList: View {
 extension CircuitModel.Component {
     /// The letters a part's name starts with, in capitals: "R" for R12, "LED" for LED1, "#" when it starts with none.
     var prefix: String {
-        let letters = name.prefix { $0.isLetter }
+        let letters = (sourceName ?? name).prefix { $0.isLetter }
         return letters.isEmpty ? "#" : letters.uppercased()
     }
 }
@@ -522,7 +522,8 @@ struct NumberInputBar: View {
             .glassEffect(bare ? .identity : .regular, in: .rect(cornerRadius: vertical ? 28 : 22))
             .onAppear { load(c) }
             .onChange(of: doc.selection) { _, _ in if let c = doc.circuit.component(named: doc.selection ?? "") { load(c) } }
-            .onChange(of: doc.circuit.elementCount) { _, _ in if focus == nil, let c = doc.circuit.component(named: s) { load(c) } }
+            // Every compile, not only ones that add or remove something: a move keeps the element count.
+            .onChange(of: doc.circuit.revision) { _, _ in if focus == nil, let c = doc.circuit.component(named: s) { load(c) } }
         }
     }
 

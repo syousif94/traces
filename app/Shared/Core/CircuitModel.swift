@@ -370,7 +370,11 @@ struct CircuitModel: Sendable {
             }
         }
         for (i, sid) in sourceIds.enumerated() where i < components.count { nameBySource[sid] = components[i].name }
-        components.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        // By the code's name, so every R1 is together, then by board.
+        components.sort {
+            let a = $0.sourceName ?? $0.name, b = $1.sourceName ?? $1.name
+            return a == b ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : a.localizedStandardCompare(b) == .orderedAscending
+        }
 
         for p in byType["pcb_smtpad"] ?? [] {
             let c = xy(p)
