@@ -167,18 +167,23 @@ final class ProjectStore {
         return try create(from: demo, name: "ESP32-S3 DevKit")
     }
 
+    /// The folders whose boards are listed: the library, on the Mac the app's iCloud Drive folder (boards
+    /// made on the iPhone and iPad), and on iPhone and iPad the app's own folder when the library is another.
+    static var folders: [URL] {
+        var folders = [libraryURL]
+        #if os(macOS)
+        if let cloud = iCloudLibrary { folders.append(cloud) }
+        #else
+        if libraryURL.standardizedFileURL.path != localURL.standardizedFileURL.path { folders.append(localURL) }
+        #endif
+        return folders
+    }
+
     func reload() {
         let fm = FileManager.default
         try? fm.createDirectory(at: Self.libraryURL, withIntermediateDirectories: true)
         var out: [Item] = []
-        // The library, and on iPhone and iPad the boards still in the app's own folder when another is chosen.
-        var folders = [Self.libraryURL]
-        #if os(macOS)
-        // Boards made on the iPhone and iPad, in the app's iCloud Drive folder.
-        if let cloud = Self.iCloudLibrary { folders.append(cloud) }
-        #else
-        if Self.libraryURL.standardizedFileURL.path != Self.localURL.standardizedFileURL.path { folders.append(Self.localURL) }
-        #endif
+        let folders = Self.folders
         let cloud = Self.iCloudLibrary?.standardizedFileURL.path
         let dirs = folders.flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey], options: [.skipsHiddenFiles])) ?? [] }
         for d in dirs where (try? d.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
@@ -196,9 +201,9 @@ final class ProjectStore {
         items = out.sorted { $0.modified > $1.modified }
     }
 
+    /// A board's folder, also one whose files are still in iCloud.
     private static func isProject(_ d: URL) -> Bool {
-        let fm = FileManager.default
-        return ["index.tsx", "index.circuit.tsx", "package.json"].contains { fm.fileExists(atPath: d.appendingPathComponent($0).path) }
+        ["index.tsx", "index.circuit.tsx", "package.json"].contains { CloudSync.has($0, in: d) }
     }
 
     private func modified(_ u: URL) -> Date {

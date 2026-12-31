@@ -26,6 +26,8 @@ struct StartView: View {
     @State private var renamed = ""
     /// The board being zipped to share, and how far along.
     @State private var zipping: (name: String, progress: Double)?
+    /// A board still in iCloud was tapped: it opens when its files are here.
+    @State private var fetching: Task<Void, Never>?
     @FocusState private var promptFocused: Bool
 
     private let columns = [GridItem(.adaptive(minimum: 190, maximum: 280), spacing: 16)]
@@ -94,9 +96,14 @@ struct StartView: View {
             if CommandLine.arguments.contains("-settings") { showSettings = true }
         }
         // Draw pictures for boards that have none or changed since (also outside the app).
-        .task(id: store.items.map { "\($0.id)|\($0.modified.timeIntervalSince1970)" }) {
-            await Thumbnails.refresh(store.items.map(\.url))
+        // (Not for a board whose files are still in iCloud: it is drawn once they are here.)
+        .task(id: store.items.map { "\($0.id)|\($0.modified.timeIntervalSince1970)|\(CloudSync.shared.isLocal($0.url))" }) {
+            await Thumbnails.refresh(store.items.map(\.url).filter(CloudSync.shared.isLocal))
         }
+        // Which boards iCloud is still bringing down or sending up; a board another device made shows up.
+        .task { await CloudSync.shared.watch { ProjectStore.folders } }
+        .onChange(of: CloudSync.shared.states) { store.reload() }
+        .onDisappear { fetching?.cancel() }
     }
 
     private var header: some View {
@@ -185,7 +192,7 @@ struct StartView: View {
                     }
                 }
                 if let last = store.items.first {
-                    actionButton("Continue \(last.name)", "arrow.uturn.right") { open(last.url, last.external, nil, false) }
+                    actionButton("Continue \(last.name)", "arrow.uturn.right") { openBoard(last) }
                 }
             }
             .padding(.vertical, 8)
@@ -218,12 +225,12 @@ struct StartView: View {
             }
             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                 ForEach(store.items) { p in
-                    Button { open(p.url, p.external, nil, false) } label: { ProjectCard(item: p) }
+                    Button { openBoard(p) } label: { ProjectCard(item: p) }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            Button("Open", systemImage: "arrow.up.forward.app") { open(p.url, p.external, nil, false) }
+                            Button("Open", systemImage: "arrow.up.forward.app") { openBoard(p) }
                             if let openInNewWindow {
-                                Button("Open in New Window", systemImage: "macwindow.badge.plus") { openInNewWindow(p.url, p.external) }
+                                Button("Open in New Window", systemImage: "macwindow.badge.plus") { openBoard(p, with: openInNewWindow) }
                             }
                             #if os(macOS)
                             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([p.url]) }
@@ -236,6 +243,20 @@ struct StartView: View {
                         }
                 }
             }
+        }
+    }
+
+    /// Open a board, in a window of its own with `window`. One whose files are still in iCloud opens
+    /// when they have come down (its card shows how far that is).
+    private func openBoard(_ p: ProjectStore.Item, with window: ((URL, Bool) -> Void)? = nil) {
+        fetching?.cancel()
+        guard !CloudSync.shared.isLocal(p.url) else {
+            if let window { window(p.url, p.external) } else { open(p.url, p.external, nil, false) }
+            return
+        }
+        fetching = Task {
+            guard await CloudSync.shared.bringDown(p.url, in: ProjectStore.folders) else { return }
+            if let window { window(p.url, p.external) } else { open(p.url, p.external, nil, false) }
         }
     }
 
@@ -313,11 +334,16 @@ private struct ProjectCard: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.background.opacity(scheme == .dark ? 0.25 : 0.6))
-                if let img = Thumbnails.image(for: item.url) {
-                    img.resizable().scaledToFit().padding(8)
-                } else {
-                    Image(systemName: "cpu").font(.system(size: 36, weight: .light)).foregroundStyle(.tertiary)
+                let cloud = CloudSync.shared.state(of: item.url)
+                Group {
+                    if let img = Thumbnails.image(for: item.url) {
+                        img.resizable().scaledToFit().padding(8)
+                    } else {
+                        Image(systemName: "cpu").font(.system(size: 36, weight: .light)).foregroundStyle(.tertiary)
+                    }
                 }
+                .opacity(cloud?.isLocal == false ? 0.45 : 1)
+                if let cloud { CloudBadge(state: cloud).padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing) }
             }
             .aspectRatio(4 / 3, contentMode: .fit)
             VStack(alignment: .leading, spacing: 2) {
