@@ -77,7 +77,8 @@ struct ProjectWindow: View {
         guard doc == nil else { return }
         let router = AppRouter.shared
         // Opened on a project, or brought back from the last run; one that is gone leaves the start page.
-        if let target, let d = router.document(at: target) ?? (try? DocumentModel(url: target)) {
+        // (Not one iCloud has taken off this Mac since: opening it would wait for its files.)
+        if let target, let d = router.document(at: target) ?? (CloudSync.isHere(target) ? try? DocumentModel(url: target) : nil) {
             router.add(d)
             show(d)
         } else {

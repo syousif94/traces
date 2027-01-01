@@ -257,49 +257,65 @@ final class ProjectStore {
 
     /// The demo board as releases before the stamp shipped it: boards made then carry no stamp.
     /// The second is the demo with real parts and notes, before its parts had 3D models.
-    private static let earlierDemoHashes: Set<String> = ["a8a16ecd16d181fb1d91b5da9f7d47807637e0a1105119abc9d35a258e4b97f6",
+    private nonisolated static let earlierDemoHashes: Set<String> = ["a8a16ecd16d181fb1d91b5da9f7d47807637e0a1105119abc9d35a258e4b97f6",
                                                          "510882dcaac730c0e23ad0030d034b90da82d395a1ca03c6f872913824b0e01e"]
 
     /// A board in the library that is still exactly the template it was made from (no edits, no
     /// chats) is replaced with the template this version ships, so the example keeps up with the app.
     /// Anything the user has touched is left alone. The old copy goes to the Trash on the Mac.
+    /// The boards are read off the main thread, and one whose files are still in iCloud is left for
+    /// another launch: reading it would wait for iCloud to bring every file down.
     private func refreshUntouched() {
-        let fm = FileManager.default
-        var changed = false
-        for item in items where !item.external {
-            let dir = item.url.appendingPathComponent(".traceworks", isDirectory: true)
-            let stamp = (try? Data(contentsOf: dir.appendingPathComponent("template.json")))
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
-            let current = Self.contentHash(item.url)
-            let template: URL?
-            if let stamp {
-                guard stamp["hash"] == current else { continue }
-                template = templates().first { $0.lastPathComponent == stamp["template"] }
-            } else {
-                guard Self.earlierDemoHashes.contains(current) else { continue }
-                template = demoTemplate
+        let boards = items.filter { !$0.external }.map(\.url)
+        let templates = templates()
+        let demo = demoTemplate
+        Task {
+            let stale = await Task.detached(priority: .utility) {
+                boards.compactMap { board in Self.newerTemplate(for: board, templates: templates, demo: demo).map { (board, $0) } }
+            }.value
+            let fm = FileManager.default
+            var changed = false
+            for (board, template) in stale where !Thumbnails.openProjects.contains(board.standardizedFileURL.path) {
+                do {
+                    #if os(macOS)
+                    try fm.trashItem(at: board, resultingItemURL: nil)
+                    #else
+                    try fm.removeItem(at: board)
+                    #endif
+                    Thumbnails.remove(for: board)
+                    try copy(template, to: board)
+                    Thumbnails.generate(for: board)
+                    changed = true
+                } catch {}
             }
-            guard let template, Self.contentHash(template) != current else { continue }
-            let threads = (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("threads").path)) ?? []
-            guard threads.isEmpty else { continue }
-            do {
-                #if os(macOS)
-                try fm.trashItem(at: item.url, resultingItemURL: nil)
-                #else
-                try fm.removeItem(at: item.url)
-                #endif
-                Thumbnails.remove(for: item.url)
-                try copy(template, to: item.url)
-                Thumbnails.generate(for: item.url)
-                changed = true
-            } catch {}
+            if changed { reload() }
         }
-        if changed { reload() }
+    }
+
+    /// The template to replace `board` with: it is still the template it was made from, untouched, and
+    /// this version ships another. Nil for any other board, and for one whose files are still in iCloud.
+    private nonisolated static func newerTemplate(for board: URL, templates: [URL], demo: URL?) -> URL? {
+        guard CloudSync.isHere(board) else { return nil }
+        let dir = board.appendingPathComponent(".traceworks", isDirectory: true)
+        let stamp = (try? Data(contentsOf: dir.appendingPathComponent("template.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
+        let current = contentHash(board)
+        let template: URL?
+        if let stamp {
+            guard stamp["hash"] == current else { return nil }
+            template = templates.first { $0.lastPathComponent == stamp["template"] }
+        } else {
+            guard earlierDemoHashes.contains(current) else { return nil }
+            template = demo
+        }
+        guard let template, contentHash(template) != current else { return nil }
+        let threads = (try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("threads").path)) ?? []
+        return threads.isEmpty ? template : nil
     }
 
     /// A hash of a board's own files: everything but hidden entries (.git, .traceworks), node_modules
     /// and package.json, whose name the app rewrites.
-    static func contentHash(_ folder: URL) -> String {
+    nonisolated static func contentHash(_ folder: URL) -> String {
         let fm = FileManager.default
         let root = folder.standardizedFileURL.path
         var files: [String] = []

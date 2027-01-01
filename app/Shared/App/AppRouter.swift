@@ -164,7 +164,8 @@ final class AppRouter {
 
     private func show(board name: String) -> DocumentModel? {
         store?.reload()
-        guard let item = store?.items.first(where: { $0.name == name }) else { return nil }
+        // Not one whose files are still in iCloud: opening it would wait for them.
+        guard let item = store?.items.first(where: { $0.name == name }), CloudSync.isHere(item.url) else { return nil }
         let scoped = item.external && item.url.startAccessingSecurityScopedResource()
         return open?(item.url, scoped, false)
     }

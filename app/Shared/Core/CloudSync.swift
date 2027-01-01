@@ -83,6 +83,24 @@ final class CloudSync {
         return fm.fileExists(atPath: folder.appendingPathComponent(name).path) || fm.fileExists(atPath: folder.appendingPathComponent(".\(name).icloud").path)
     }
 
+    /// Whether a document's files are all on this device (node_modules aside), so that reading them
+    /// doesn't wait on iCloud. Goes by the files' details alone: nothing is read or brought down, and it
+    /// is right before the first `refresh` too.
+    nonisolated static func isHere(_ url: URL) -> Bool {
+        func here(_ f: URL) -> Bool {
+            if isStandIn(f) { return false }
+            guard let v = try? f.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]) else { return true }
+            return v.isUbiquitousItem != true || v.ubiquitousItemDownloadingStatus != .notDownloaded
+        }
+        guard here(url) else { return false }
+        guard let all = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]) else { return true }
+        for case let f as URL in all {
+            if f.lastPathComponent == "node_modules" { all.skipDescendants(); continue }
+            if !here(f) { return false }
+        }
+        return true
+    }
+
     // MARK: Scan
 
     private nonisolated static let keys: [URLResourceKey] = [.isDirectoryKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemIsDownloadingKey, .ubiquitousItemIsUploadedKey]

@@ -279,7 +279,10 @@ enum Thumbnails {
             let key = u.standardizedFileURL.path
             guard !inFlight.contains(key), !openProjects.contains(key) else { continue }
             let pic = url(for: u)
-            let newest = await Task.detached { sourcesModified(u) }.value
+            // A board whose files are still in iCloud is drawn once they are here: opening it now
+            // would wait for each file to come down.
+            let (here, newest) = await Task.detached { CloudSync.isHere(u) ? (true, sourcesModified(u)) : (false, nil) }.value
+            guard here else { continue }
             if let picDate = modified(pic), newest.map({ $0 <= picDate }) ?? true { continue }
             if let newest, let tried = triedEmpty[key], tried >= newest { continue }
             inFlight.insert(key)

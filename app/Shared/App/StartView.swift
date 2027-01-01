@@ -250,7 +250,8 @@ struct StartView: View {
     /// when they have come down (its card shows how far that is).
     private func openBoard(_ p: ProjectStore.Item, with window: ((URL, Bool) -> Void)? = nil) {
         fetching?.cancel()
-        guard !CloudSync.shared.isLocal(p.url) else {
+        // (The files are looked at too: right after launch the first look at iCloud may not be in yet.)
+        guard !(CloudSync.shared.isLocal(p.url) && CloudSync.isHere(p.url)) else {
             if let window { window(p.url, p.external) } else { open(p.url, p.external, nil, false) }
             return
         }
